@@ -17132,7 +17132,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
     // v41-285: 확인창에 단계 번호(10/20/30) 대신 실제 기준(예: 순벌점 15점 이상)을 씁니다.
     const stageText = thresholdLabel ? `순벌점 ${thresholdLabel}` : `벌점 ${stage}점 단계`;
     const confirmText = done
-      ? `${studentName} 학생 — ${stageText} [${stageLabel}] 안내 알림톡을 발송할까요?\n\n▶ 보호자와 학생 본인에게 상벌점 누적 안내가 실제로 발송됩니다.\n▶ 발송과 함께 이 단계 조치가 완료로 기록되어 목록에서 내려갑니다.`
+      ? `${studentName} 학생 — ${stageText} [${stageLabel}] 안내 알림톡을 발송할까요?\n\n▶ 보호자와 학생 본인에게 상벌점 누적 안내가 실제로 발송됩니다.\n▶ 발송과 함께 이 단계 조치가 완료로 기록되어 목록에서 내려갑니다.\n▶ 이후 새 벌점이 등록되고 기준에 해당하면 다시 대상에 표시됩니다.`
       : `${studentName} 학생 — ${stageText} [${stageLabel}]을 보류할까요?\n\n▶ 알림톡은 발송되지 않습니다.\n▶ 이 카드는 목록에서 내려가고 [보류 명단 보기]로 옮겨집니다. 나중에 거기서 알림톡을 보낼 수 있습니다.\n▶ 보류 뒤 새 벌점이 기록되면 보류가 풀려 다시 조치 대상 목록에 뜹니다.`;
     if (!confirm(confirmText)) return;
 
@@ -17812,7 +17812,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
             </div>
             <div className="penalty-stage-alert-score">
               <b className={`penalty-stage-badge tone-${item.tone}`}>{item.thresholdLabel || `${item.stage}점 이상`} · {item.stageLabel}</b>
-              <em>순벌점 {item.penaltyNet}점 (벌 {item.penalty} - 상 {item.reward}){inDeferredList ? ' · 보류 중' : item.deferralExpired ? ' · 보류했었으나 새 벌점으로 다시 대상' : ''}</em>
+              <em>순벌점 {item.penaltyNet}점 (벌 {item.penalty} - 상 {item.reward}){inDeferredList ? ' · 보류 중' : item.completionExpired ? ' · 조치 완료 후 새 벌점으로 다시 대상' : item.deferralExpired ? ' · 보류했었으나 새 벌점으로 다시 대상' : ''}</em>
             </div>
             <p>{item.message}. {item.actionHint}</p>
             {item.pendingStages.length > 1 ? (
@@ -17862,6 +17862,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
                 <span>
                   순벌점(벌점 - 상점) {threshold}점 <b>이상</b>(화면의 순점수 -{threshold}점 이하) → 학부모 알림 · 20점 이상 → 센터장 면담 · 30점 이상 → 제적 검토.
                   {' '}상점을 받으면 그만큼 상계됩니다. <b>[알림톡 발송]을 누르면 학부모·학생에게 상벌점 누적 안내가 한 번 발송</b>되고 이 경고가 내려갑니다.
+                  {' '}완료·보류 후 새 벌점이 등록되고 기준에 해당하면 다시 대상에 표시됩니다.
                   {' '}<b>[보류]</b>를 누르면 카드가 [보류 명단 보기]로 옮겨집니다. 기준은 [자동 상점 기준]에서 바꿀 수 있습니다.
                 </span>
               ) : (
