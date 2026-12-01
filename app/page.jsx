@@ -10,7 +10,7 @@ import { ENROLLMENT_BLOCK_LABEL, getEnrollmentBlock, formatEnrollmentBlockTitle 
 import { QUICK_REWARD_PRESETS, MAX_BULK_POINT_STUDENTS, summarizeStudentNames } from '../lib/pointQuickPresets';
 import { AUTO_SCHEDULE_NOTE_PATTERN, resolveAbsenceReasons, SCHEDULE_NOTE_HELP } from '../lib/scheduleNoteReason';
 import { previousDateString as previousKstDate } from '../lib/longAwayReview';
-import { matchesPenaltyNoticeKeyword, normalizePenaltyNoticeKeywords } from '../lib/pointAutoRules';
+import { matchesPenaltyNoticeKeyword, normalizePenaltyNoticeKeywords, getPenaltyNoticeRecipientMode } from '../lib/pointAutoRules';
 import { PENALTY_CATEGORIES, CUSTOM_PENALTY_CATEGORY_KEY, buildPenaltyReason, getPenaltyCategoryDefaultPoints } from '../lib/penaltyCategories';
 import { getKstMinutesSinceDate } from '../lib/date';
 import { isPlannedAbsentSchedule } from '../lib/plannedAbsence';
@@ -17207,7 +17207,10 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
       : '';
     const savingStudentName = students.find((item) => String(item.id) === String(studentId))?.name || '해당 학생';
     if (noticeKeyword) {
-      const ok = confirm(`사유에 '${noticeKeyword}'가 들어 있습니다.\n\n저장하면 ${savingStudentName} 학생의 보호자와 학생 본인에게 벌점 안내 알림톡이 바로 발송됩니다. 계속할까요?`);
+      const studentOnly = getPenaltyNoticeRecipientMode(composedReason) === 'student';
+      const recipientLabel = studentOnly ? '학생 본인에게만' : '학생의 보호자와 학생 본인에게';
+      const missingPhoneNote = studentOnly ? '\n학생 본인 연락처가 없으면 발송하지 않으며 보호자에게 대신 보내지 않습니다.' : '';
+      const ok = confirm(`사유에 '${noticeKeyword}'가 들어 있습니다.\n\n저장하면 ${savingStudentName} ${recipientLabel} 벌점 안내 알림톡이 바로 발송됩니다.${missingPhoneNote}\n계속할까요?`);
       if (!ok) return;
     }
 
@@ -17537,7 +17540,9 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
             <div className="point-auto-tier-head">
               <strong>벌점 부여 즉시 안내 알림톡</strong>
               <span>
-                벌점 <b>사유에 아래 낱말</b>이 들어가면 누적 점수와 무관하게 그 벌점을 <b>보호자·학생 본인</b>에게 바로 알림톡으로 보냅니다.
+                벌점 <b>사유에 아래 낱말</b>이 들어가면 누적 점수와 무관하게 바로 알림톡으로 보냅니다.
+                {' '}사유에 <b>CCTV가 포함된 벌점은 학생 본인에게만</b> 보내고, 그 외 낱말은 보호자·학생 본인에게 보냅니다.
+                {' '}CCTV 벌점은 학생 본인 연락처가 없으면 미발송하며 보호자에게 대신 보내지 않습니다.
                 의무 차시에 오지 않아 데일리 리포트가 나가지 않는 날에도 학생이 벌점을 받은 사실을 알 수 있게 하기 위한 것입니다. (직원 건의)
                 {' '}새 템플릿 '벌점 부여 안내'(환경변수 SOLAPI_TEMPLATE_ID_POINT_PENALTY_EVENT)가 승인·설정되면 그 템플릿으로, 그 전에는 승인된 '상벌점 누적 안내' 템플릿으로 대신 나갑니다.
                 {' '}낱말과 무관하게 보내고 싶을 때는 아래 기록 카드의 <b>[누적 안내 알림톡]</b>을 누르면 됩니다.
@@ -18148,7 +18153,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
                 <input value={form.reasonDetail} onChange={(e) => setForm({ ...form, reasonDetail: e.target.value })} placeholder="예: 3차시 중 CCTV 확인 · 휴대폰 사용 10분" maxLength={200} />
                 {composedReason ? <div className="hint">저장될 사유: <b>{composedReason}</b></div> : null}
                 {autoRules.penaltyNoticeEnabled !== false && matchesPenaltyNoticeKeyword(composedReason, autoRules.penaltyNoticeKeywords) ? (
-                  <div className="hint penalty-notice-hint">⚠ 사유에 &apos;{matchesPenaltyNoticeKeyword(composedReason, autoRules.penaltyNoticeKeywords)}&apos;가 있어 저장 즉시 보호자·학생에게 벌점 안내 알림톡이 발송됩니다.</div>
+                  <div className="hint penalty-notice-hint">⚠ 사유에 &apos;{matchesPenaltyNoticeKeyword(composedReason, autoRules.penaltyNoticeKeywords)}&apos;가 있어 저장 즉시 {getPenaltyNoticeRecipientMode(composedReason) === 'student' ? '학생 본인에게만' : '보호자·학생에게'} 벌점 안내 알림톡이 발송됩니다.{getPenaltyNoticeRecipientMode(composedReason) === 'student' ? ' 학생 본인 연락처가 없으면 미발송하며 보호자에게 대신 보내지 않습니다.' : ''}</div>
                 ) : null}
               </div>
             </>

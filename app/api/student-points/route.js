@@ -4,7 +4,7 @@ import { writeUserActionLog } from '../../../lib/actionLog';
 import { buildBulkPointRows, formatBulkPointMessage } from '../../../lib/pointQuickPresets';
 import { getKstDateString } from '../../../lib/date';
 import { getPointAutoRules } from '../../../lib/pointAutoRulesServer';
-import { matchesPenaltyNoticeKeyword } from '../../../lib/pointAutoRules';
+import { matchesPenaltyNoticeKeyword, getPenaltyNoticeRecipientMode } from '../../../lib/pointAutoRules';
 import { sendPointNotification, isPenaltyEventTemplateConfigured } from '../../../lib/pointNotifications';
 import { getCohortIdFromRequest, loadCohortRange } from '../../../lib/cohortScope';
 import { resolvePenaltyStages } from '../../../lib/studentPointCycle';
@@ -54,7 +54,7 @@ async function notifySlackForPoint(supabase, request, { data, studentId, categor
   }
 }
 
-// v41-277: 벌점 사유에 설정된 낱말(기본 'CCTV')이 들어가면 그 벌점을 보호자·학생에게 바로 알림톡으로 보냅니다.
+// 사유 낱말 자동 안내: CCTV 벌점은 학생에게만, 다른 낱말은 기존 보호자·학생 수신을 유지합니다.
 //   - '벌점 부여 안내' 템플릿(SOLAPI_TEMPLATE_ID_POINT_PENALTY_EVENT)이 설정돼 있으면 그 템플릿으로 한 건 안내.
 //   - 아직 승인·설정 전이면 승인된 '상벌점 누적 안내' 템플릿을 수시 안내 변수로 대신 보냅니다. (학생이 바로 알게 하는 것이 목적)
 // 누적 합계는 보고 있는 기수 기간 안에서 셉니다. (기수를 못 찾으면 전체)
@@ -64,6 +64,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
     if (rules.penaltyNoticeEnabled === false) return null;
     const matched = matchesPenaltyNoticeKeyword(point.reason, rules.penaltyNoticeKeywords);
     if (!matched) return null;
+    const recipientMode = getPenaltyNoticeRecipientMode(point.reason);
 
     const range = await loadCohortRange(supabase, getCohortIdFromRequest(request), getKstDateString()).catch(() => null);
     let query = supabase
@@ -83,6 +84,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
     if (isPenaltyEventTemplateConfigured()) {
       result = await sendPointNotification({
         kind: 'penalty_event',
+        recipientMode,
         supabase,
         studentId,
         point,
@@ -95,6 +97,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
       result = await sendPointNotification({
         kind: 'penalty',
         manual: true,
+        recipientMode,
         supabase,
         studentId,
         stage: Number(state.currentStage?.stage || 0),
@@ -103,7 +106,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
         actorName,
       });
     }
-    return { ...result, keyword: matched, usedTemplate };
+    return { ...result, keyword: matched, usedTemplate, recipientMode };
   } catch (error) {
     return { ok: false, message: error?.message || '벌점 안내 알림톡 처리 중 오류', keyword: '' };
   }
@@ -244,7 +247,7 @@ export async function POST(request) {
         : null;
       const noticeNote = notice
         ? (notice.ok
-          ? ` · 사유에 '${notice.keyword}'가 있어 보호자·학생 ${notice.recipients?.length || 0}명에게 ${notice.usedTemplate === 'cumulative' ? '누적 안내(벌점 부여 안내 템플릿 승인 전이라 대신)' : '벌점 부여 안내'} 알림톡을 보냈습니다.`
+          ? ` · 사유에 '${notice.keyword}'가 있어 ${notice.recipientMode === 'student' ? '학생 본인' : '보호자·학생'} ${notice.recipients?.length || 0}명에게 ${notice.usedTemplate === 'cumulative' ? '누적 안내(벌점 부여 안내 템플릿 승인 전이라 대신)' : '벌점 부여 안내'} 알림톡을 보냈습니다.`
           : ` · 벌점 안내 알림톡은 보내지 못했습니다: ${notice.message || '원인 미상'}`)
         : '';
 
@@ -254,7 +257,7 @@ export async function POST(request) {
       return Response.json({
         ok: true,
         row: data,
-        notice: notice ? { ok: Boolean(notice.ok), keyword: notice.keyword, usedTemplate: notice.usedTemplate || '', message: notice.message || '', recipientCount: notice.recipients?.length || 0 } : null,
+        notice: notice ? { ok: Boolean(notice.ok), keyword: notice.keyword, usedTemplate: notice.usedTemplate || '', recipientMode: notice.recipientMode || 'both', message: notice.message || '', recipientCount: notice.recipients?.length || 0 } : null,
         slack: slack ? { ok: Boolean(slack.ok), skipped: Boolean(slack.skipped), message: slack.message || '' } : null,
         message: `${pointType === 'reward' ? '상점' : '벌점'} ${points}점 기록 완료${noticeNote}${slackNote}${columnNote}`,
       });
