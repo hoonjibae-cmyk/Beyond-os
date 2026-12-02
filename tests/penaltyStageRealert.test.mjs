@@ -97,6 +97,53 @@ test('the highest pending stage remains the representative when a new penalty re
   assert.equal(state.pendingStages[0].completionExpired, true);
 });
 
+const higherDone = { ...oldDone, id: 'higher-done', stage: 20, penalty_points: 21, created_at: '2026-12-01T12:38:32Z' };
+
+test('a completed 20-point notice also covers the lower stage while the net remains above 20', () => {
+  const rows = [point('penalties', 'penalty', 46, '2026-11-30T10:05:01Z'), point('rewards', 'reward', 23, '2026-11-29T21:00:09Z')];
+  const state = decide(rows, [oldDone, higherDone]);
+  assert.equal(state.penaltyNet, 23);
+  assert.equal(state.currentStage, null);
+  assert.equal(state.reachedStages.find(row => row.stage === 10).coveredByStage, 20);
+  assert.equal(state.reachedStages.find(row => row.stage === 20).handled, true);
+});
+
+test('rewards reducing the net to 20, 19, 17 or 15 do not recreate a lower alert', () => {
+  const rows = [point('penalties', 'penalty', 41, '2026-11-30T10:00:00Z'), point('rewards', 'reward', 20, '2026-11-29T12:00:00Z')];
+  for (const reward of [1, 2, 4, 6]) {
+    const state = decide([...rows, point('new-reward', 'reward', reward, '2026-12-02T01:00:00Z')], [oldDone, higherDone]);
+    assert.equal(state.currentStage, null, `net penalty ${21 - reward}`);
+    assert.equal(state.pendingStages.length, 0);
+    assert.equal(state.reachedStages[0].coveredByStage, 20);
+    assert.equal(state.highestHandledStage, 20, 'completion remains valid below its original threshold');
+  }
+});
+
+test('a completed 30-point notice covers both lower stages even without their own records', () => {
+  const highestDone = { ...higherDone, stage: 30 };
+  for (const net of [31, 30, 25, 20, 15]) {
+    const state = decide([point('penalties', 'penalty', net, '2026-11-30T10:00:00Z')], [highestDone]);
+    assert.equal(state.currentStage, null);
+    assert.equal(state.highestHandledStage, 30);
+    assert(state.reachedStages.filter(row => row.stage < 30).every(row => row.coveredByStage === 30));
+  }
+});
+
+test('higher-stage deferrals and future completions do not suppress an unsent lower notice', () => {
+  const deferred = { ...higherDone, action: 'deferred' };
+  assert.equal(decide(points, [oldDone, deferred]).currentStage.stage, 10);
+  const past = decide(points, [oldDone, higherDone], { asOf: '2026-12-01T12:00:00Z' });
+  assert.equal(past.currentStage.stage, 10);
+});
+
+test('new penalties after a higher-stage completion still trigger the existing re-alert rule', () => {
+  const laterPenalty = point('later-penalty', 'penalty', 1, '2026-12-02T01:00:00Z');
+  assert.equal(decide(points, [oldDone, higherDone]).currentStage, null);
+  assert.equal(decide([...points, laterPenalty], [oldDone, higherDone]).currentStage.stage, 10);
+  assert.equal(decide([...points, { ...laterPenalty, is_deleted: true }], [oldDone, higherDone]).currentStage, null);
+  assert.equal(decide([...points, { ...laterPenalty, points: 4 }], [oldDone, higherDone]).currentStage.stage, 20);
+});
+
 async function routeHarness() {
   const tables = structuredClone({
     students: [{ id: studentId, name: '가상 학생', status: 'active' }],
@@ -166,12 +213,12 @@ async function routeHarness() {
       assert.equal(res.status, 200, body.error);
       return body;
     },
-    async post(action) {
+    async post(action, { stage = 10, status = 200 } = {}) {
       const res = await mod.namespace.POST(new Request('http://localhost/api/student-point-rewards', {
-        method: 'POST', body: JSON.stringify({ action, studentId, stage: 10 }),
+        method: 'POST', body: JSON.stringify({ action, studentId, stage }),
       }));
       const body = await res.json();
-      assert.equal(res.status, 200, body.error);
+      assert.equal(res.status, status, body.error);
       return body;
     },
   };
@@ -201,4 +248,44 @@ test('reopened stage can be deferred and completed while preserving all earlier 
   assert.equal((await app.get()).penaltyAlerts.length, 0);
   assert.equal(app.tables.student_penalty_actions.length, 3);
   assert.deepEqual(app.tables.student_penalty_actions[0], oldDone);
+});
+
+test('GET excludes the lower alert after a higher completion without rewriting historical actions', async () => {
+  const app = await routeHarness();
+  app.tables.student_penalty_actions.push(structuredClone(higherDone));
+  assert.equal((await app.get()).penaltyAlerts.length, 0);
+  assert.equal(app.writes.length, 0);
+  assert.equal(app.sends.length, 0);
+  assert.deepEqual(app.tables.student_penalty_actions, [oldDone, higherDone]);
+});
+
+test('stale lower-stage send and defer buttons are rejected before any write or notification', async () => {
+  const app = await routeHarness();
+  app.tables.student_penalty_actions.push(structuredClone(higherDone));
+  for (const action of ['penalty_done', 'penalty_defer']) {
+    const body = await app.post(action, { status: 409 });
+    assert.equal(body.code, 'PENALTY_STAGE_ALREADY_HANDLED');
+    assert.match(body.error, /20점 이상/);
+  }
+  assert.equal(app.writes.length, 0);
+  assert.equal(app.sends.length, 0);
+});
+
+test('completing the highest pending stage clears lower candidates; a new penalty can reopen them', async () => {
+  const app = await routeHarness();
+  app.tables.student_points.push(point('extra-penalty', 'penalty', 4, '2026-12-01T12:00:00Z'));
+  await app.post('penalty_done', { stage: 20 });
+  assert.equal((await app.get()).penaltyAlerts.length, 0);
+  assert.equal(app.sends.length, 1, 'only the requested higher-stage notification stub runs');
+  app.tables.student_points.push(point('new-reward', 'reward', 4, '2026-12-01T14:00:00Z'));
+  assert.equal((await app.get()).penaltyAlerts.length, 0);
+  app.tables.student_points.push(point('new-penalty-after-send', 'penalty', 1, '2026-12-02T01:00:00Z'));
+  assert.equal((await app.get()).penaltyAlerts[0].stage, 10);
+  assert.equal(app.sends.length, 1, 'GET must never automatically send');
+});
+
+test('a previous-cohort higher completion does not suppress the current cohort alert', async () => {
+  const app = await routeHarness();
+  app.tables.student_penalty_actions.push({ ...higherDone, created_at: '2026-09-01T01:00:00Z' });
+  assert.equal((await app.get()).penaltyAlerts[0].stage, 10);
 });

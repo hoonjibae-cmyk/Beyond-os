@@ -501,6 +501,16 @@ export async function POST(request) {
         }, { status: 400 });
       }
 
+      // 다른 화면에서 상위 단계를 처리한 뒤 남아 있는 버튼으로도 중복 발송하지 않습니다.
+      const stageState = state.reachedStages.find((item) => item.stage === stage);
+      if (stageState?.handled || stageState?.coveredByStage) {
+        const completedDef = getPenaltyStageDef(stageState.coveredByStage || stage);
+        return Response.json({
+          code: 'PENALTY_STAGE_ALREADY_HANDLED',
+          error: `이미 순벌점 ${formatPenaltyStageThreshold(completedDef, { penaltyAlertThreshold })} ${completedDef.label} 단계의 조치가 완료되어, 이 단계는 추가 발송 대상이 아닙니다. 새로고침 후 현황을 확인하세요.`,
+        }, { status: 409 });
+      }
+
       const { data, error } = await supabase
         .from('student_penalty_actions')
         .insert({
