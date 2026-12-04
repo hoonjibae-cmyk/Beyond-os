@@ -19286,6 +19286,14 @@ button.month-summary-chip.month-chip-button:hover{ filter: brightness(0.96); }
 .student-quick-edit-popup .quick-edit-block{ padding:10px 12px; border:1px solid var(--ap-sep); border-radius:var(--ui-r); background:var(--ap-surface-2); }
 .student-quick-edit-popup .quick-edit-block.is-on{ border-color:rgba(255,59,48,.35); background:var(--ap-attn-fill); }
 .student-quick-edit-popup .quick-edit-block textarea{ margin-top:8px; }
+/* v42-004: 대시보드 학생 기본정보에서 관리자 특이사항 확인·수정 */
+.panel-student-note{ margin:12px 0; padding:10px 12px; border:1px solid var(--ap-sep); border-radius:var(--ui-r); background:var(--ap-surface-2); }
+.panel-student-note-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.panel-student-note-head strong{ font-size:var(--ui-fs); color:var(--ap-text); }
+.panel-student-note p{ margin:8px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--ui-fs); line-height:1.55; color:var(--ap-text); }
+.panel-student-note p.is-empty{ color:var(--ap-text-3); }
+.panel-student-note-meta{ display:block; margin-top:8px; font-size:11px; line-height:1.4; color:var(--ap-text-3); overflow-wrap:anywhere; }
+.student-quick-edit-popup #student-quick-edit-note{ min-height:104px; resize:vertical; line-height:1.55; }
 /* v41-268: 등록불가 학생 메뉴 */
 .blocked-students-toolbar{ display:flex; align-items:end; gap:12px; flex-wrap:wrap; }
 .blocked-students-toolbar .field{ flex:1 1 280px; margin-bottom:0 !important; }

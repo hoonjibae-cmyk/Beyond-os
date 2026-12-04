@@ -2,6 +2,7 @@
 //   · 다음 기수 등록불가(표시 여부 + 사유)
 //   · 신청 상품
 //   · 음악 청취 허용 범위
+//   · 관리자 특이사항 (학생 기본정보 메뉴와 같은 메모)
 // 로그인한 사용자 누구나 저장할 수 있습니다. 나머지 신상 정보는 설정 › 학생 관리에서 고칩니다.
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { getAuthorizedUser, isAuthorized, unauthorizedResponse } from '../../../lib/auth';
@@ -29,10 +30,14 @@ export async function POST(request) {
     const blocked = body.enrollmentBlocked === true;
     const reason = String(body.enrollmentBlockReason || '').trim();
     if (blocked && !reason) return Response.json({ error: '등록불가로 표시하려면 사유를 입력하세요.' }, { status: 400 });
+    const hasAdminNote = Object.prototype.hasOwnProperty.call(body, 'adminNote');
+    if (hasAdminNote && typeof body.adminNote !== 'string') {
+      return Response.json({ error: '특이사항은 글자로 입력하세요.' }, { status: 400 });
+    }
 
     const supabase = getSupabaseAdmin();
     const actor = getAuthorizedUser(request);
-    const actorName = actor?.displayName || body.adminName || '관리자';
+    const actorName = actor?.displayName || actor?.username || body.adminName || '관리자';
 
     const { data: existing, error: existingError } = await supabase
       .from('students').select('*').eq('id', studentId).single();
@@ -42,6 +47,14 @@ export async function POST(request) {
       product_tier: normalizeProductTier(body.productTier) || null,
       audio_policy: normalizeAudioPolicy(body.audioPolicy) || null,
     };
+    // 이전 화면에서 메모를 보내지 않거나 다른 항목만 수정하면 기존 메모·수정 이력을 유지합니다.
+    const note = hasAdminNote ? body.adminNote.trim() : '';
+    const noteChanged = hasAdminNote && note !== String(existing?.admin_note || '');
+    if (noteChanged) {
+      basePayload.admin_note = note || null;
+      basePayload.admin_note_updated_at = note ? new Date().toISOString() : null;
+      basePayload.admin_note_updated_by = note ? actorName : null;
+    }
     // v41-268: 새로 표시할 때 오늘이 속한 기수를 함께 적습니다. (등록불가 학생 메뉴의 기수별 표)
     // 이미 표시된 학생의 사유만 고치는 경우는 처음 표시한 기수를 그대로 둡니다.
     let todayCohort = null;
@@ -91,6 +104,7 @@ export async function POST(request) {
           enrollmentBlockReason: warning ? null : blockPayload.enrollment_block_reason,
         },
         updatedBy: actorName,
+        ...(noteChanged ? { adminNoteChanged: true, adminNoteLength: note.length } : {}),
       },
     }).catch(() => {});
 

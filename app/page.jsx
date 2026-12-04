@@ -2556,6 +2556,7 @@ export default function Page() {
   }, [selectedSeatNo, selectedSession?.student_id]);
 
   const selectedStudentForPanel = selectedSeatStudent ? mergeStudentGuardianSource(selectedSeatStudent, students) : null;
+  const selectedStudentNoteSource = students.find((student) => String(student.id) === String(form.studentId)) || null;
   const selectedPanelGuardians = selectedStudentForPanel ? getActiveGuardians(selectedStudentForPanel, 'daily') : [];
   const selectedReport = selectedSession ? reportsBySession[selectedSession.id] : null;
   const selectedChecks = selectedSession ? (checksBySession[selectedSession.id] || []) : [];
@@ -4284,7 +4285,7 @@ export default function Page() {
   }
 
   // v41-267: 좌석 패널의 학생 이름을 누르면 빠른 수정 팝업을 엽니다.
-  // 바꿀 수 있는 것: 다음 기수 등록불가(표시 + 사유) · 신청 상품 · 음악 청취. 로그인한 누구나.
+  // 바꿀 수 있는 것: 다음 기수 등록불가(표시 + 사유) · 신청 상품 · 음악 청취 · 특이사항. 로그인한 누구나.
   // (v41-266 의 상시 노출 [등록불가 표시] 버튼은 모든 학생 카드 자리를 차지해 이 팝업으로 옮겼습니다)
   function openStudentQuickEdit() {
     if (!form.studentId) return;
@@ -4296,6 +4297,8 @@ export default function Page() {
       enrollmentBlockReason: block.reason || '',
       productTier: form.productTier || '',
       audioPolicy: form.audioPolicy || '',
+      adminNote: selectedStudentNoteSource?.admin_note || '',
+      initialAdminNote: selectedStudentNoteSource?.admin_note || '',
       saving: false,
     });
   }
@@ -4344,16 +4347,20 @@ export default function Page() {
           enrollmentBlockReason: reason,
           productTier: popup.productTier || '',
           audioPolicy: popup.audioPolicy || '',
+          ...(String(popup.adminNote || '').trim() !== String(popup.initialAdminNote || '')
+            ? { adminNote: popup.adminNote || '' }
+            : {}),
           adminName: currentUser?.displayName || '관리자',
         }),
       });
       const saved = data?.student || {};
-      setForm((prev) => ({
+      setStudents((prev) => prev.map((student) => String(student.id) === String(saved.id) ? { ...student, ...saved } : student));
+      setForm((prev) => String(prev.studentId) === String(popup.studentId) ? ({
         ...prev,
         productTier: saved.product_tier || '',
         audioPolicy: saved.audio_policy || '',
         enrollmentBlock: getEnrollmentBlock(saved),
-      }));
+      }) : prev);
       setStudentQuickEdit(null);
       await loadDashboard({ silent: true, suppressChangeNotice: true });
       setMessage(data?.message || '저장 완료');
@@ -6690,8 +6697,8 @@ export default function Page() {
 {form.name ? (
             <>
               <div className="readonly-name-row">
-                {/* v41-267: 이름을 누르면 등록불가·신청 상품·음악 청취를 고치는 팝업이 열립니다. */}
-                <button type="button" className="readonly-main-name is-editable" onClick={openStudentQuickEdit} title="클릭하면 다음기수 등록불가 · 신청 상품 · 음악 청취를 수정합니다">
+                {/* 이름을 누르면 등록불가·신청 상품·음악 청취·특이사항을 고치는 팝업이 열립니다. */}
+                <button type="button" className="readonly-main-name is-editable" onClick={openStudentQuickEdit} title="클릭하면 다음기수 등록불가 · 신청 상품 · 음악 청취 · 특이사항을 수정합니다">
                   {form.name}<i aria-hidden="true">✎</i>
                 </button>
                 {/* v41-266: 다음 기수 등록불가. 마우스를 올리면 사유·표시자·시각. */}
@@ -6733,6 +6740,17 @@ export default function Page() {
                 </div>
               ) : null}
 
+              <div className="panel-student-note">
+                <div className="panel-student-note-head">
+                  <strong>특이사항</strong>
+                  <button type="button" className="secondary tiny-action" onClick={openStudentQuickEdit} aria-label={`${form.name} 특이사항 수정`}>수정</button>
+                </div>
+                <p className={selectedStudentNoteSource?.admin_note ? '' : 'is-empty'}>{selectedStudentNoteSource?.admin_note || '등록된 특이사항이 없습니다.'}</p>
+                {selectedStudentNoteSource?.admin_note_updated_at ? (
+                  <span className="panel-student-note-meta">최종 수정 {formatSurveyDate(selectedStudentNoteSource.admin_note_updated_at)}{selectedStudentNoteSource.admin_note_updated_by ? ` · ${selectedStudentNoteSource.admin_note_updated_by}` : ''}</span>
+                ) : null}
+              </div>
+
               <div className="panel-guardian-list">
                 <span className="panel-guardian-title">보호자 연락처</span>
                 {selectedPanelGuardians.length ? selectedPanelGuardians.map((guardian, index) => (
@@ -6751,7 +6769,7 @@ export default function Page() {
                   <div className="panel-guardian-empty">등록된 데일리 수신 보호자가 없습니다.</div>
                 )}
               </div>
-              <div className="hint">학생 기본정보는 이 화면에서 수정하지 않습니다. 학생 정보 수정은 설정 &gt; 학생 관리 화면에서 진행합니다.</div>
+              <div className="hint">학생 이름을 누르면 음악 청취·특이사항 등을 수정할 수 있습니다. 연락처 등 신상 정보는 설정 &gt; 학생 관리에서 수정합니다.</div>
             </>
           ) : (
             <div className="empty-readonly">
@@ -7324,7 +7342,7 @@ function StudentQuickEditPopup({ popup, setPopup, save, onDeactivate = null }) {
         <div className="popup-head">
           <div>
             <h2>{popup.name} 학생 정보 수정</h2>
-            <p>이 세 가지는 여기서 바로 고칩니다. 나머지 신상 정보는 설정 › 학생 관리에서 수정합니다.</p>
+            <p>등록불가·신청 상품·음악 청취·특이사항을 수정합니다. 나머지 신상 정보는 설정 › 학생 관리에서 수정합니다.</p>
           </div>
           <button type="button" onClick={close}>닫기</button>
         </div>
@@ -7363,6 +7381,19 @@ function StudentQuickEditPopup({ popup, setPopup, save, onDeactivate = null }) {
             {AUDIO_POLICIES.map((policy) => <option key={policy.key} value={policy.key}>{policy.label}</option>)}
           </select>
           <div className="hint">{getAudioPolicy(popup.audioPolicy)?.detail || '학부모가 아직 정하지 않았으면 비워 두세요.'}</div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="student-quick-edit-note">특이사항</label>
+          <textarea
+            id="student-quick-edit-note"
+            value={popup.adminNote || ''}
+            onChange={(event) => set({ adminNote: event.target.value })}
+            rows={4}
+            disabled={popup.saving}
+            placeholder="예: 학부모 요청으로 오후 10시 이후에만 음악 청취 허용"
+          />
+          <div className="hint">학생 기본정보 메뉴의 관리자 특이사항과 함께 저장됩니다. 관리자용 메모입니다.</div>
         </div>
 
         <div className="popup-bottom-actions">
@@ -20022,6 +20053,7 @@ function StudentInfoTab({ students = [], apiFetch, currentUser, setMessage, focu
   const [noteSaving, setNoteSaving] = useState(false);
   const [savedMeta, setSavedMeta] = useState(null);
   const loadedNoteIdRef = useRef('');
+  const loadedNoteValueRef = useRef('');
 
   // 좌석배치도 등에서 넘어온 학생 포커스 반영
   useEffect(() => {
@@ -20050,16 +20082,18 @@ function StudentInfoTab({ students = [], apiFetch, currentUser, setMessage, focu
     selectedCohort, visibleStudents, studentOptions, selectedOutsideCohort,
   } = useCohortStudentFilter({ ...cohortProps, students: sortedStudents, selectedStudentId: selectedId });
 
-  // 선택 학생이 바뀌면 특이사항 초안을 저장된 값으로 초기화(타이핑 중 덮어쓰기 방지)
+  // 다른 화면에서 저장한 메모도 반영하되 작성 중인 초안은 덮어쓰지 않습니다.
   useEffect(() => {
-    if (!selectedStudent) { loadedNoteIdRef.current = ''; setNoteDraft(''); setSavedMeta(null); return; }
-    if (loadedNoteIdRef.current !== String(selectedStudent.id)) {
-      loadedNoteIdRef.current = String(selectedStudent.id);
-      setNoteDraft(selectedStudent.admin_note || '');
-      setSavedMeta(selectedStudent.admin_note_updated_at
-        ? { at: selectedStudent.admin_note_updated_at, by: selectedStudent.admin_note_updated_by }
-        : null);
-    }
+    const nextId = String(selectedStudent?.id || '');
+    const changedStudent = loadedNoteIdRef.current !== nextId;
+    const previousNote = loadedNoteValueRef.current;
+    const nextNote = selectedStudent?.admin_note || '';
+    loadedNoteIdRef.current = nextId;
+    loadedNoteValueRef.current = nextNote;
+    setNoteDraft((draft) => changedStudent || !nextId || draft === previousNote ? nextNote : draft);
+    setSavedMeta(selectedStudent?.admin_note_updated_at
+      ? { at: selectedStudent.admin_note_updated_at, by: selectedStudent.admin_note_updated_by }
+      : null);
   }, [selectedStudent]);
 
   const guardians = useMemo(() => {
@@ -20077,9 +20111,12 @@ function StudentInfoTab({ students = [], apiFetch, currentUser, setMessage, focu
         method: 'POST',
         body: JSON.stringify({ studentId: selectedId, note: noteDraft }),
       });
-      setSavedMeta(data?.student?.admin_note_updated_at
-        ? { at: data.student.admin_note_updated_at, by: data.student.admin_note_updated_by }
-        : null);
+      if (loadedNoteIdRef.current === String(selectedId)) {
+        setNoteDraft(data?.student?.admin_note || '');
+        setSavedMeta(data?.student?.admin_note_updated_at
+          ? { at: data.student.admin_note_updated_at, by: data.student.admin_note_updated_by }
+          : null);
+      }
       setMessage?.('학생 특이사항을 저장했습니다.');
       onStudentUpdated?.();
     } catch (error) {
@@ -20189,7 +20226,7 @@ function StudentInfoTab({ students = [], apiFetch, currentUser, setMessage, focu
                 {savedMeta?.at ? `최종 수정 ${formatSurveyDate(savedMeta.at)}${savedMeta.by ? ` · ${savedMeta.by}` : ''}` : '아직 작성된 특이사항이 없습니다.'}
               </span>
             </div>
-            <p className="sinfo-note-desc">상담·생활지도·학습태도 등 관리에 참고할 특이사항을 자유롭게 기재하세요. 이 학생을 선택한 관리자에게만 이 화면에서 보입니다.</p>
+            <p className="sinfo-note-desc">상담·생활지도·학습태도 등 관리에 참고할 특이사항을 자유롭게 기재하세요. 메인 대시보드의 학생 기본정보에서도 확인·수정할 수 있는 관리자용 메모입니다.</p>
             <textarea
               className="sinfo-note-input"
               rows={6}
