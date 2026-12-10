@@ -915,7 +915,7 @@ async function getPlannerImage(supabase, session) {
   }
 }
 
-// v41-137: 상품 지급으로 리셋된 이력을 함께 읽어, 학부모 리포트에는 '리셋 이후' 누적만 보여줍니다.
+// 상품 지급 이력은 기수 누적 점수와 별도로 표시합니다.
 async function getStudentPointRewardRows(supabase, studentId) {
   if (!studentId) return [];
   try {
@@ -1037,17 +1037,16 @@ async function loadReport(token) {
     const planner = await getPlannerImage(supabase, session);
     const reportDate = session?.session_date || report.report_date || null;
     const pointStudentId = session?.student_id || report.student_id;
-    // v41-237: 기수 경계를 먼저 자르고, 그 안에서 상품 지급 사이클을 적용합니다.
-    //   기수 → 지난 기수 벌점이 이번 기수 리포트에 얹히지 않게
-    //   상품 지급 → '상품 받은 뒤 얼마나 모았나'라는 기존 표기를 그대로 유지
+    // 리포트 날짜가 속한 기수의 시작일부터 리포트 날짜까지, 상벌점 발생일로 집계합니다.
+    // 상품 지급 이후로 범위를 자르지 않으며, 나중에 정정·추가한 과거 날짜 기록도 반영합니다.
     const pointCohortStart = await getCohortStartForDate(supabase, reportDate);
     const allPointRows = await getStudentPointRows(supabase, pointStudentId, reportDate, pointCohortStart);
     const pointRewardRows = await getStudentPointRewardRows(supabase, pointStudentId);
-    // v41-137: 상품 지급 시점 이후의 기록만 '누적'으로 집계합니다. (원본 기록은 그대로 보관)
+    // 기존 지급 당시 점수와 이력은 보존하되, 리포트 기준일 이후의 지급 이력은 제외합니다.
     const pointCycle = resolvePointCycle(allPointRows, pointRewardRows, {
       asOf: reportDate ? `${reportDate}T23:59:59+09:00` : undefined,
     });
-    const pointRows = pointCycle.cycleRows;
+    const pointRows = allPointRows;
     const dailyPointRows = reportDate ? allPointRows.filter((row) => row.point_date === reportDate) : [];
     let schedule = normalizeDailySchedule(safePayload(report)?.scheduleSnapshot || null);
     // v41-112: 외출 사유 폴백용으로 개인 시간표 외출(student_schedule_breaks)을 함께 조회합니다.
@@ -1077,7 +1076,7 @@ async function loadReport(token) {
     const defaultSchedule = resolveScheduleForDate(scheduleConfig, reportDate);
     // v41-222/224: 위클리로 보내는 설정이면 데일리에는 그 칸을 그리지 않습니다.
     const { mentorCommentTarget, plannerImageTarget } = await getReportPlacementSettings(supabase);
-    return { link, reportType: 'daily', report, session, student: session?.students || null, planner, events, checks, scheduleBreaks, pointRows, dailyPointRows, pointCycle, schedule, operatingRules, defaultSchedule, mentorCommentTarget, plannerImageTarget };
+    return { link, reportType: 'daily', report, session, student: session?.students || null, planner, events, checks, scheduleBreaks, pointRows, dailyPointRows, pointCycle, pointCohortStart, schedule, operatingRules, defaultSchedule, mentorCommentTarget, plannerImageTarget };
   }
 
   if (link.report_type === 'weekly') {
@@ -1159,7 +1158,7 @@ export default async function PublicReportPage({ params }) {
     return <ErrorPage title="리포트를 열 수 없습니다" message="링크가 만료되었거나 더 이상 사용 가능한 리포트가 아닙니다." />;
   }
 
-  const { reportType, report, session, student, link, planner, events = [], checks = [], scheduleBreaks = [], weeklySessions = [], weeklyEventsBySession = {}, pointRows = [], dailyPointRows = [], pointCycle = null, schedule = null, operatingRules = DEFAULT_OPERATING_RULES, defaultSchedule = null, scheduleConfig = null, mentorCommentTarget = 'daily', weeklyMentorComments = [], plannerImageTarget = 'daily', weeklyPlannerImages = [] } = data;
+  const { reportType, report, session, student, link, planner, events = [], checks = [], scheduleBreaks = [], weeklySessions = [], weeklyEventsBySession = {}, pointRows = [], dailyPointRows = [], pointCycle = null, pointCohortStart = null, schedule = null, operatingRules = DEFAULT_OPERATING_RULES, defaultSchedule = null, scheduleConfig = null, mentorCommentTarget = 'daily', weeklyMentorComments = [], plannerImageTarget = 'daily', weeklyPlannerImages = [] } = data;
   const studyWindows = defaultSchedule?.studyWindows;
   const variables = getTemplateVariables(report);
   const isWeekly = reportType === 'weekly';
@@ -1431,6 +1430,7 @@ export default async function PublicReportPage({ params }) {
           ) : null}
 
           <Card title="상벌점 누적 현황" className="point-summary-card">
+            <p className="muted">집계 기간: {pointCohortStart ? `${pointCohortStart} ~ ${period}` : `${period}까지`} · 상품 지급 여부와 관계없이 누적합니다.</p>
             <dl className="summary-list point-summary-list">
               <div>
                 <dt>누적 상점</dt>
@@ -1457,19 +1457,18 @@ export default async function PublicReportPage({ params }) {
             ) : (
               <p className="muted">상벌점 기록이 없습니다.</p>
             )}
-            {/* v41-137: 상품 지급으로 점수가 초기화된 이력을 작게 남겨둡니다. */}
+            {/* 상품 지급 당시 저장된 이력을 누적 점수와 별도로 보여줍니다. */}
             {(pointCycle?.grants || []).length ? (
               <div className="point-grant-history">
                 <div className="point-grant-title">상품 지급 이력</div>
                 <ul>
                   {(pointCycle.grants || []).slice().reverse().map((grant) => (
                     <li key={grant.id || grant.created_at}>
-                      {String(grant.created_at || '').slice(0, 10)} 상품 지급 · 당시 누적 순점수 {Number(grant.net_points || 0) > 0 ? '+' : ''}{Number(grant.net_points || 0)}점
+                      {String(grant.created_at || '').slice(0, 10)} 상품 지급 · 지급 당시 집계 순점수 {Number(grant.net_points || 0) > 0 ? '+' : ''}{Number(grant.net_points || 0)}점
                     </li>
                   ))}
                 </ul>
-                {/* v41-237: 기수 경계도 함께 적용되므로 문구에 함께 밝힙니다. */}
-                <p>상품 지급 후에는 상벌점이 0점부터 다시 누적됩니다. 기수가 바뀌어도 처음부터 다시 시작합니다.</p>
+                <p>지급 당시 집계 점수는 이력으로 보관합니다. 위 누적 현황은 해당 기수 시작일부터 리포트 기준일까지의 전체 상벌점입니다.</p>
               </div>
             ) : null}
           </Card>
