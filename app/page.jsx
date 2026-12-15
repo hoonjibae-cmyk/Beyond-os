@@ -2294,6 +2294,9 @@ export default function Page() {
   // v41-183: 저장된 토큰으로 서버에 계정 상태를 확인하는 동안의 대기 상태입니다.
   const [sessionChecking, setSessionChecking] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [rankingMode, setRankingMode] = useState('admin');
+  const broadcastReloadRef = useRef(null);
+  const resumeDashboardSyncRef = useRef(false);
   const [studentHistoryFocusStudentId, setStudentHistoryFocusStudentId] = useState('');
   const [studentInfoFocusStudentId, setStudentInfoFocusStudentId] = useState('');
   // 메뉴(학생 시간표·학습 관리·학생 기본정보) 간 이동 시 마지막으로 보던 학생을 연속으로 이어서 보여주기 위한 공용 포커스
@@ -2685,6 +2688,11 @@ export default function Page() {
   // v41-279.1: 출결 기록 전체 삭제는 총괄관리자(설정 권한)만. (부원장님 지시)
   const canDeleteSessionRecords = hasPagePermission(currentUser, 'settings');
   const isActiveTabAllowed = allowedTabs.some(([key]) => key === activeTab);
+  const isRankingBroadcast = isLoggedIn && isActiveTabAllowed && activeTab === 'ranking' && rankingMode === 'broadcast';
+
+  useEffect(() => {
+    if (!isLoggedIn || !isActiveTabAllowed || activeTab !== 'ranking') setRankingMode('admin');
+  }, [isLoggedIn, isActiveTabAllowed, activeTab]);
 
   useEffect(() => {
     if (activeTab === 'attendance') {
@@ -2765,16 +2773,30 @@ export default function Page() {
   }, [isLoggedIn]);
 
   useEffect(() => {
+    if (isRankingBroadcast) return undefined;
+    setNowTick(new Date());
     const timer = window.setInterval(() => setNowTick(new Date()), 30000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isRankingBroadcast]);
 
   useEffect(() => {
-    if (!isLoggedIn) return undefined;
+    if (!isLoggedIn) {
+      resumeDashboardSyncRef.current = false;
+      return undefined;
+    }
+    // 게시 중에는 좌석·시간표 동기화만 쉬고 계정 및 접근 권한 확인은 계속합니다.
+    if (isRankingBroadcast) {
+      resumeDashboardSyncRef.current = true;
+      return undefined;
+    }
+    const resuming = resumeDashboardSyncRef.current;
+    resumeDashboardSyncRef.current = false;
+    if (resuming) lastActivityRef.current = Date.now();
+    let disposed = false;
 
     // 전체 데이터 동기화 (무거움) — 실제로 변경이 감지됐을 때만 호출합니다.
     const runFullSync = async () => {
-      if (dashboardSyncRef.current) return;
+      if (disposed || dashboardSyncRef.current) return;
       dashboardSyncRef.current = true;
       try {
         await loadDashboard({ silent: true, runAutoCheckout: false });
@@ -2791,6 +2813,7 @@ export default function Page() {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (force) {
         await runFullSync();
+        if (disposed) return;
         // 방금 받은 전체 데이터에 해당하는 지문을 미리 저장해, 곧바로 중복 동기화가 일어나지 않게 합니다.
         try {
           const primed = await apiFetch('/api/dashboard-version');
@@ -2802,6 +2825,7 @@ export default function Page() {
 
       try {
         const data = await apiFetch('/api/dashboard-version');
+        if (disposed) return;
         const version = String(data?.version || '');
         if (!data?.ok || !version) {
           // 감지 실패 시에는 안전망(주기적 전체 동기화)에만 의존합니다.
@@ -2826,7 +2850,7 @@ export default function Page() {
     const isDashboardTab = activeTab === 'dashboard';
     const baseIntervalMs = isDashboardTab ? 6000 : 30000;
 
-    if (isDashboardTab) syncDashboard({ force: true }); // 대시보드 진입 시 즉시 1회 전체 동기화
+    if (isDashboardTab || resuming) syncDashboard({ force: true });
 
     const tick = () => {
       const now = Date.now();
@@ -2862,12 +2886,13 @@ export default function Page() {
     }
 
     return () => {
+      disposed = true;
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleFocus);
       for (const eventName of ACTIVITY_EVENTS) window.removeEventListener(eventName, markActivity);
     };
-  }, [isLoggedIn, adminPassword, activeTab]);
+  }, [isLoggedIn, adminPassword, activeTab, isRankingBroadcast]);
 
   // v41-169: 기수 목록은 로그인 직후 한 번 받아 둡니다. 헤더의 기수 보기 선택이
   // 어느 탭에서든 바로 보여야 하기 때문입니다.
@@ -2886,10 +2911,10 @@ export default function Page() {
 
   // v41-171: 랭킹은 서버에서 기수 기준으로 집계하므로, 기수 보기가 바뀌면 다시 조회합니다.
   useEffect(() => {
-    if (!isLoggedIn || activeTab !== 'ranking') return;
+    if (!isLoggedIn || activeTab !== 'ranking' || isRankingBroadcast) return;
     loadRanking(rankingStart, rankingEnd, cohortScopeId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isLoggedIn, activeTab, cohortScopeId]);
+  }, [isLoggedIn, activeTab, cohortScopeId, isRankingBroadcast]);
 
   useEffect(() => {
     // v41-192: 기수 보기를 바꾸면 시간표와 공백 경고를 그 기수 기준으로 다시 읽습니다.
@@ -6286,7 +6311,11 @@ export default function Page() {
                 한 줄로 묶어 가운데 정렬합니다. */}
             <div className="header-pill-row">
               <span className="app-version-badge" title={`${APP_VERSION_NAME} · ${APP_VERSION_DESCRIPTION}`}>버전 {APP_VERSION}</span>
-              <div className={`sync-status-pill ${syncStatus === 'failed' ? 'failed' : 'synced'}`}>{renderSyncStatusContent(syncStatus, lastSyncAt)}</div>
+              {isRankingBroadcast ? (
+                <div className="sync-status-pill synced">게시용 · 5분마다 갱신</div>
+              ) : (
+                <div className={`sync-status-pill ${syncStatus === 'failed' ? 'failed' : 'synced'}`}>{renderSyncStatusContent(syncStatus, lastSyncAt)}</div>
+              )}
               <div className="current-user-pill">{currentUser?.displayName || '공용 관리자'} · {USER_ROLE_LABELS[currentUser?.role] || currentUser?.role || '관리자'} · 접근 {allowedTabs.length}개</div>
               {/* v41-169: 기수 보기 — 학생 목록이 나오는 모든 화면에 함께 적용됩니다. */}
               {cohortOptions.length ? (
@@ -6310,7 +6339,7 @@ export default function Page() {
             </div>
           </div>
           <div className="toolbar utility-toolbar">
-            <button type="button" className="utility-action refresh" onClick={loadDashboard} title="새로고침" aria-label="새로고침">
+            <button type="button" className="utility-action refresh" onClick={isRankingBroadcast ? () => broadcastReloadRef.current?.() : loadDashboard} title="새로고침" aria-label="새로고침">
               <span className="utility-icon" aria-hidden="true">↻</span>
               <span className="utility-label">새로고침</span>
             </button>
@@ -6457,7 +6486,10 @@ export default function Page() {
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'ranking' ? (
-          <RankingTab ranking={ranking} rankingStart={rankingStart} rankingEnd={rankingEnd} setRankingStart={setRankingStart} setRankingEnd={setRankingEnd} loadRanking={loadRanking} setRankingPreset={setRankingPreset} apiFetch={apiFetch} setMessage={setMessage} rankingCohortInfo={rankingCohortInfo} cohortScopeId={cohortScopeId} />
+          <RankingTab mode={rankingMode} setMode={setRankingMode} reloadRef={broadcastReloadRef}
+            ranking={ranking} rankingStart={rankingStart} rankingEnd={rankingEnd} setRankingStart={setRankingStart} setRankingEnd={setRankingEnd} loadRanking={loadRanking} setRankingPreset={setRankingPreset} apiFetch={apiFetch}
+            rankingCohortInfo={isRankingBroadcast ? (cohortScopeInfo && { ...cohortScopeInfo, policy: rankingCohortInfo?.policy }) : rankingCohortInfo}
+            cohortScopeId={cohortScopeId} />
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'points' ? (
@@ -18273,8 +18305,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
   );
 }
 
-function RankingTab({ ranking, rankingStart, rankingEnd, setRankingStart, setRankingEnd, loadRanking, setRankingPreset, apiFetch, setMessage, rankingCohortInfo = null, cohortScopeId = '' }) {
-  const [mode, setMode] = useState('admin'); // 'admin' | 'broadcast'
+function RankingTab({ mode, setMode, reloadRef, ranking, rankingStart, rankingEnd, setRankingStart, setRankingEnd, loadRanking, setRankingPreset, apiFetch, rankingCohortInfo = null, cohortScopeId = '' }) {
 
   // v41-171: 화면 안에 있던 기수 선택칸을 없앴습니다. 헤더의 [기수 보기] 하나만 씁니다.
   // (같은 화면에 기수 드롭다운이 두 개라 어느 쪽이 적용된 건지 알 수 없었습니다)
@@ -18299,7 +18330,7 @@ function RankingTab({ ranking, rankingStart, rankingEnd, setRankingStart, setRan
       <div className="ranking-mode-switch">
         <div>
           <h2>순공시간 랭킹보드</h2>
-          <p>{mode === 'admin' ? '관리용: 실명·상세 지표로 학생을 비교합니다.' : '게시용: 스터디카페 TV에 틀어두는 경쟁심 자극용 랭킹보드입니다.'}</p>
+          <p>{mode === 'admin' ? '관리용: 실명·상세 지표로 학생을 비교합니다.' : '게시용 화면은 15초마다 전환되며 순위는 5분마다 갱신됩니다.'}</p>
         </div>
         <div className="ranking-mode-tabs">
           <button type="button" className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>관리용</button>
@@ -18339,13 +18370,13 @@ function RankingTab({ ranking, rankingStart, rankingEnd, setRankingStart, setRan
           </table>
         </>
       ) : (
-        <BroadcastRankingBoard apiFetch={apiFetch} setMessage={setMessage} cohortScopeId={cohortScopeId} />
+        <BroadcastRankingBoard apiFetch={apiFetch} reloadRef={reloadRef} cohortScopeId={cohortScopeId} />
       )}
     </section>
   );
 }
 
-// 게시용(TV) 랭킹보드 화면 정의: 로테이션 순서대로 8개.
+// 게시용(TV) 랭킹보드를 표시 순서대로 구성합니다.
 // singlePage=true(세로 TV)면 4위 이하를 한 화면에 전원 표시, 아니면 2페이지로 분할.
 function buildBroadcastBoards({ yesterday, week, month }, { singlePage = false } = {}) {
   const displayName = (row) => (row.rankingOptIn && row.nickname ? row.nickname : '♥♥♥');
@@ -18448,8 +18479,11 @@ function buildBroadcastBoards({ yesterday, week, month }, { singlePage = false }
 const BROADCAST_ROTATE_MS = 15000;
 const BROADCAST_RELOAD_MS = 5 * 60 * 1000;
 
-function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
-  const [data, setData] = useState(null);
+function BroadcastRankingBoard({ apiFetch, reloadRef, cohortScopeId = '' }) {
+  const [snapshot, setSnapshot] = useState(null);
+  const data = snapshot?.scope === cohortScopeId ? snapshot.data : null;
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [visible, setVisible] = useState(true);
   const [loading, setLoading] = useState(false);
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -18457,6 +18491,10 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
   const [layout, setLayout] = useState('auto'); // auto | single(세로·전원) | split(가로·2분할)
   const [isPortrait, setIsPortrait] = useState(false);
   const stageRef = useRef(null);
+  const fetchRef = useRef(apiFetch);
+
+  // 자동 로그인 갱신 후에도 타이머는 최신 세션으로 요청합니다.
+  useEffect(() => { fetchRef.current = apiFetch; }, [apiFetch]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
@@ -18469,47 +18507,71 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
 
   const singlePage = layout === 'single' || (layout === 'auto' && isPortrait);
 
-  async function loadAll() {
-    if (!apiFetch) return;
-    setLoading(true);
-    try {
-      const today = getKstDateString();
-      const yday = addDays(today, -1);
-      const week0 = addDays(today, -6);
-      const month0 = addDays(today, -29);
-      const fmt = (d) => d.replace(/-/g, '.').slice(5); // MM.DD
-      // v41-172: 게시용도 헤더 [기수 보기]를 따릅니다.
-      // (기수를 골라도 전체 학생이 TV에 뜨던 문제)
-      const scope = cohortScopeId ? `&cohortId=${encodeURIComponent(cohortScopeId)}&keepRange=1` : '';
-      // v41-210: 한 칸이 실패해도 나머지는 띄웁니다.
-      // Promise.all 이라 월간 조회 하나가 실패하면 TV 화면 전체가 비어 있었습니다.
-      const [yesterday, week, month] = await Promise.allSettled([
-        apiFetch(`/api/ranking?start=${yday}&end=${yday}${scope}`),
-        apiFetch(`/api/ranking?start=${week0}&end=${today}${scope}`),
-        apiFetch(`/api/ranking?start=${month0}&end=${today}${scope}`),
-      ]);
-      const rowsOf = (result) => (result.status === 'fulfilled' ? (result.value?.ranking || []) : []);
-      setData({
-        yesterday: { rows: rowsOf(yesterday), label: `${fmt(yday)} (어제)` },
-        week: { rows: rowsOf(week), label: `${fmt(week0)} ~ ${fmt(today)}` },
-        month: { rows: rowsOf(month), label: `${fmt(month0)} ~ ${fmt(today)}` },
-      });
-      const failed = [yesterday, week, month].find((result) => result.status === 'rejected');
-      if (failed) setMessage?.(failed.reason?.message || '일부 기간의 랭킹을 불러오지 못했습니다.');
-    } catch (error) {
-      setMessage?.(error.message || '게시용 랭킹 데이터를 불러오지 못했습니다.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // v41-172: 기수 보기가 바뀌면 게시용 화면도 다시 불러옵니다.
   useEffect(() => {
-    loadAll();
-    const reload = setInterval(loadAll, BROADCAST_RELOAD_MS);
-    return () => clearInterval(reload);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cohortScopeId]);
+    let disposed = false;
+    let timer;
+    let request;
+    let nextDue = 0;
+    const params = new URLSearchParams({ broadcast: '1' });
+    if (cohortScopeId) params.set('cohortId', cohortScopeId);
+    setIndex(0);
+    setRefreshFailed(false);
+    setSnapshot(null);
+
+    async function refresh() {
+      if (disposed || document.hidden || request) return;
+      clearTimeout(timer);
+      request = new AbortController();
+      // 연결이 끊긴 상태로 무한 대기하면 이후의 자동 갱신까지 막힙니다.
+      const timeout = setTimeout(() => request.abort(), 60000);
+      setLoading(true);
+      try {
+        const { periods } = await fetchRef.current('/api/ranking?' + params, { signal: request.signal });
+        if (disposed) return;
+        const fmt = (date) => date.slice(5).replace('-', '.');
+        const result = {};
+        for (const key of ['yesterday', 'week', 'month']) {
+          const { start, end, ranking } = periods[key];
+          if (!Array.isArray(ranking)) throw new Error('랭킹 응답 누락');
+          const label = key === 'yesterday' ? fmt(start) + ' (어제)' : fmt(start) + ' ~ ' + fmt(end);
+          result[key] = { rows: ranking, label };
+        }
+        setSnapshot({ scope: cohortScopeId, data: result });
+        setRefreshFailed(false);
+      } catch {
+        // 일시적인 통신 오류에는 현재 기수의 마지막 정상 화면을 유지합니다.
+        if (!disposed) setRefreshFailed(true);
+      } finally {
+        clearTimeout(timeout);
+        request = null;
+        if (!disposed) {
+          setLoading(false);
+          nextDue = Date.now() + BROADCAST_RELOAD_MS;
+          if (!document.hidden) timer = setTimeout(refresh, BROADCAST_RELOAD_MS);
+        }
+      }
+    }
+
+    function syncVisibility() {
+      setVisible(!document.hidden);
+      clearTimeout(timer);
+      if (document.hidden || request) return;
+      const remaining = nextDue - Date.now();
+      if (remaining > 0) timer = setTimeout(refresh, remaining);
+      else refresh();
+    }
+
+    reloadRef.current = refresh;
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      request?.abort();
+      document.removeEventListener('visibilitychange', syncVisibility);
+      reloadRef.current = null;
+    };
+  }, [cohortScopeId, reloadRef]);
 
   const boards = useMemo(() => (data ? buildBroadcastBoards(data, { singlePage }) : []), [data, singlePage]);
 
@@ -18519,10 +18581,10 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
   }, [boards.length]);
 
   useEffect(() => {
-    if (!playing || boards.length === 0) return undefined;
+    if (!playing || !visible || boards.length < 2) return undefined;
     const timer = setInterval(() => setIndex((i) => (i + 1) % boards.length), BROADCAST_ROTATE_MS);
     return () => clearInterval(timer);
-  }, [playing, boards.length]);
+  }, [playing, visible, boards.length]);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -18551,7 +18613,7 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
           <button type="button" onClick={() => setIndex((i) => (i - 1 + boards.length) % Math.max(boards.length, 1))} aria-label="이전">‹</button>
           <button type="button" onClick={() => setPlaying((p) => !p)}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
           <button type="button" onClick={() => setIndex((i) => (i + 1) % Math.max(boards.length, 1))} aria-label="다음">›</button>
-          <button type="button" onClick={loadAll} disabled={loading}>{loading ? '갱신중' : '↻ 갱신'}</button>
+          <button type="button" onClick={() => reloadRef.current?.()} disabled={loading}>{loading ? '갱신중' : '↻ 갱신'}</button>
           <button type="button" onClick={() => setLayout((v) => (v === 'auto' ? 'single' : v === 'single' ? 'split' : 'auto'))} title="세로 TV는 전원 한 화면, 가로는 2분할">
             {layout === 'auto' ? `자동(${singlePage ? '세로·전원' : '가로·2분할'})` : layout === 'single' ? '세로·전원' : '가로·2분할'}
           </button>
@@ -18560,14 +18622,15 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
       </div>
 
       {!board ? (
-        <div className="broadcast-empty">{loading ? '랭킹을 불러오는 중...' : '표시할 랭킹 데이터가 없습니다.'}</div>
+        <div className="broadcast-empty">{refreshFailed && !loading ? '순위를 불러오지 못했습니다. 5분 후 자동으로 다시 시도합니다.' : '랭킹을 불러오는 중...'}</div>
       ) : (
-        <div className={`broadcast-screen accent-${board.accent}`} key={board.key}>
+        <div className={`broadcast-screen accent-${board.accent}`}>
           <div className="broadcast-header">
             <span className="broadcast-badge">{board.badge}</span>
             <h3><span className="broadcast-emoji">{board.emoji}</span>{board.title}</h3>
             <div className="broadcast-meta">
               <span className="broadcast-unit">{board.unitLabel}</span>
+              {refreshFailed ? <span className="broadcast-stale" role="status">갱신 지연 · 이전 순위 표시 중</span> : null}
               <span className="broadcast-period">📆 {board.period}</span>
               {board.total ? <span className="broadcast-count">전체 {board.total}명</span> : null}
               {board.pages > 1 ? <span className="broadcast-page">{board.rangeLabel} · {board.page}/{board.pages}</span> : null}
@@ -18595,7 +18658,8 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
               </div>
 
               {board.listRows.length > 0 ? (
-                <ol className={`broadcast-list ${board.listRows.length > 8 ? 'is-dense' : ''}`}>
+                <ol className={`broadcast-list ${board.listRows.length > 8 ? 'is-dense' : ''}`}
+                  style={{ '--rank-rows': Math.ceil(board.listRows.length / 2) }}>
                   {board.listRows.map((r) => (
                     <li key={r.studentId} className={r.masked ? 'masked' : ''} style={{ '--bar': `${r.pct}%` }}>
                       <span className="rl-rank">{r.rank}</span>
@@ -18609,7 +18673,10 @@ function BroadcastRankingBoard({ apiFetch, setMessage, cohortScopeId = '' }) {
             </>
           )}
 
-          <div className="broadcast-progress"><i key={`${board.key}-${playing}`} className={playing ? 'running' : ''} style={{ animationDuration: `${BROADCAST_ROTATE_MS}ms` }} /></div>
+          <div className="broadcast-progress" role="progressbar" aria-label="현재 순위 화면"
+            aria-valuemin={1} aria-valuemax={boards.length} aria-valuenow={index + 1}>
+            <i style={{ width: ((index + 1) / boards.length) * 100 + '%' }} />
+          </div>
         </div>
       )}
       <div className="broadcast-watermark"><span className="bw-mark">Beyond</span> 학습관리센터</div>
