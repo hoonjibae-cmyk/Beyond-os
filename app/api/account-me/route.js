@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
-import { createAppSessionToken, getAuthorizedUser, unauthorizedResponse } from '../../../lib/auth';
+import { createAppSessionToken, getAuthorizedUser, getPortalProof, unauthorizedResponse } from '../../../lib/auth';
+import { ensureActive, PortalError, verifyPortal } from '../../../lib/portalLogin';
 import { revokeRememberTokensForUser } from '../../../lib/rememberLogin';
 
 export const dynamic = 'force-dynamic';
@@ -25,10 +26,12 @@ export async function GET(request) {
   }
 
   try {
+    const proof = getPortalProof(request);
     const supabase = getSupabaseAdmin();
+    const columns = 'id, username, display_name, email, phone, role, status, permissions, require_password_change';
     const { data: row, error } = await supabase
       .from('app_users')
-      .select('id, username, display_name, email, phone, role, status, permissions, require_password_change')
+      .select(proof ? columns + ',portal_subject,locked_until' : columns)
       .eq('id', user.id)
       .maybeSingle();
     if (error) throw error;
@@ -49,6 +52,14 @@ export async function GET(request) {
       );
     }
 
+    let renewal = null;
+    if (proof) {
+      ensureActive(row);
+      const access = await verifyPortal(proof);
+      if (!row.portal_subject || access.subject !== row.portal_subject) throw new PortalError('포탈 계정 연결을 확인해 주세요.');
+      renewal = access.renewal;
+    }
+
     const safeUser = {
       id: row.id,
       username: row.username,
@@ -61,8 +72,14 @@ export async function GET(request) {
       requirePasswordChange: Boolean(row.require_password_change),
     };
 
-    return Response.json({ ok: true, checked: true, user: safeUser, token: createAppSessionToken(row) });
+    return Response.json({ ok: true, checked: true, user: safeUser, token: createAppSessionToken(row, undefined, renewal) });
   } catch (error) {
+    if (error instanceof PortalError) {
+      return Response.json({ error: error.message, reason: 'portal' }, { status: 401 });
+    }
+    if (getPortalProof(request)) {
+      return Response.json({ error: '포탈 권한을 확인할 수 없습니다. 다시 로그인해 주세요.', reason: 'portal' }, { status: 401 });
+    }
     // DB 장애로 전원이 튕겨 나가지 않도록, '확인 실패'는 로그아웃시키지 않습니다.
     // 대신 checked:false 로 알려 주고 토큰도 갱신하지 않습니다.
     // (토큰 수명이 짧으므로 장애가 이어지면 자연히 만료됩니다)

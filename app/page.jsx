@@ -1,6 +1,7 @@
 'use client';
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
+import PortalLoginButton from './components/PortalLoginButton';
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { calculateScheduledPureStudyMinutes } from '../lib/studyTime';
@@ -2293,6 +2294,7 @@ export default function Page() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   // v41-183: 저장된 토큰으로 서버에 계정 상태를 확인하는 동안의 대기 상태입니다.
   const [sessionChecking, setSessionChecking] = useState(false);
+  const portalEntry = useRef(false);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [rankingMode, setRankingMode] = useState('admin');
   const broadcastReloadRef = useRef(null);
@@ -2711,8 +2713,41 @@ export default function Page() {
   }, [isLoggedIn, isActiveTabAllowed, allowedTabs, activeTab]);
 
   useEffect(() => {
-    const savedToken = window.localStorage.getItem('beyond_app_session_token');
-    const savedUser = window.localStorage.getItem('beyond_app_user');
+    if (portalEntry.current) return;
+    const entry = new URL(window.location.href);
+    const portal = entry.searchParams.get('portal');
+    if (portal === 'login' || portal === 'denied') {
+      portalEntry.current = true;
+      entry.searchParams.delete('portal');
+      window.history.replaceState(window.history.state, '', entry);
+      // Never resume a different saved user on the portal return path.
+      clearStoredLogin();
+      if (portal === 'denied') {
+        setLoginError('유쌤포탈에서 이 프로그램의 사용 권한을 확인해 주세요.');
+        return;
+      }
+      setSessionChecking(true);
+      fetch('/api/auth/portal', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store',
+      }).then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.user || !data.token) {
+          setLoginError(data.error || '포탈 로그인에 실패했습니다. 다시 시도해 주세요.');
+          return;
+        }
+        // Portal sessions stay in this tab. Password login keeps its original remember option.
+        window.sessionStorage.setItem('beyond_app_session_token', data.token);
+        window.sessionStorage.setItem('beyond_app_user', JSON.stringify(data.user));
+        setAppSessionToken(data.token);
+        setCurrentUser(data.user);
+        setIsLoggedIn(true);
+      }).catch(() => setLoginError('포탈에 연결하지 못했습니다. 다시 시도해 주세요.'))
+        .finally(() => setSessionChecking(false));
+      return;
+    }
+    const storage = sessionStorageForLogin();
+    const savedToken = storage.getItem('beyond_app_session_token');
+    const savedUser = storage.getItem('beyond_app_user');
     const savedRemember = window.localStorage.getItem(REMEMBER_TOKEN_STORAGE_KEY);
 
     if (savedToken || savedRemember) {
@@ -3629,7 +3664,13 @@ export default function Page() {
   // 토큰을 인자로 받는 이유는, 앱이 처음 뜰 때는 아직 상태에 반영되기 전이기 때문입니다.
   // v41-286: 저장된 로그인 정보를 지웁니다. keepRemember 면 자동 로그인 토큰은 남깁니다.
   // (네트워크 장애처럼 '계정이 잘못된 것이 아닌' 경우에만 남깁니다)
+  function sessionStorageForLogin() {
+    return window.sessionStorage.getItem('beyond_app_session_token') ? window.sessionStorage : window.localStorage;
+  }
+
   function clearStoredLogin({ keepRemember = false } = {}) {
+    window.sessionStorage.removeItem('beyond_app_session_token');
+    window.sessionStorage.removeItem('beyond_app_user');
     window.localStorage.removeItem('beyond_admin_password');
     window.localStorage.removeItem('beyond_app_session_token');
     window.localStorage.removeItem('beyond_app_user');
@@ -3656,6 +3697,7 @@ export default function Page() {
   //   · 계정 비활성·삭제·토큰 해지·만료 → 저장된 로그인 정보를 모두 지우고 '' (안내 문구 표시)
   //   · 서버 503·네트워크 장애 → 아무것도 지우지 않고 ''
   async function refreshSessionWithRememberToken(tokenOverride) {
+    if (sessionStorageForLogin() === window.sessionStorage) return '';
     const rememberToken = String(tokenOverride || window.localStorage.getItem(REMEMBER_TOKEN_STORAGE_KEY) || '');
     if (!rememberToken) return '';
     let response;
@@ -3688,6 +3730,8 @@ export default function Page() {
   async function revalidateSession(tokenOverride) {
     const token = String(tokenOverride || appSessionToken || '');
     if (!token) return false;
+    const storage = sessionStorageForLogin();
+    const isPortal = storage === window.sessionStorage;
 
     let response;
     let data = {};
@@ -3695,13 +3739,20 @@ export default function Page() {
       response = await fetch('/api/account-me', { headers: { 'x-app-session-token': token } });
       data = await response.json().catch(() => ({}));
     } catch {
-      return true;
+      if (!isPortal) return true;
+    }
+    // A response arriving after logout or a change of account cannot restore the old session.
+    if (isPortal && storage.getItem('beyond_app_session_token') !== token) return false;
+    if (isPortal && (!response?.ok || !data.checked || !data.token || !data.user)) {
+      clearStoredLogin();
+      setLoginError(data.error || '포탈 권한을 확인하지 못했습니다. 다시 로그인해 주세요.');
+      return false;
     }
 
     if (response.status === 401 || response.status === 403) {
       // v41-286: 계정 자체가 비활성·삭제된 것이면 자동 로그인도 함께 끝냅니다.
       // 그 밖의 401(2시간 토큰 만료)이면 자동 로그인 토큰으로 새 토큰을 받아 이어 갑니다.
-      const accountGone = data.reason === 'inactive' || data.reason === 'missing';
+      const accountGone = data.reason === 'inactive' || data.reason === 'missing' || data.reason === 'portal';
       if (!accountGone && window.localStorage.getItem(REMEMBER_TOKEN_STORAGE_KEY)) {
         const refreshed = await refreshSessionWithRememberToken();
         if (refreshed) return true;
@@ -3720,11 +3771,11 @@ export default function Page() {
     // 계정 상태를 실제로 확인한 응답에서만 토큰·권한을 갱신합니다.
     // (DB 확인에 실패한 응답은 checked:false 로 내려옵니다)
     if (data.checked && data.token) {
-      window.localStorage.setItem('beyond_app_session_token', data.token);
+      sessionStorageForLogin().setItem('beyond_app_session_token', data.token);
       setAppSessionToken(data.token);
     }
     if (data.checked && data.user) {
-      window.localStorage.setItem('beyond_app_user', JSON.stringify(data.user));
+      sessionStorageForLogin().setItem('beyond_app_user', JSON.stringify(data.user));
       setCurrentUser(data.user);
     }
     return true;
@@ -3858,11 +3909,11 @@ export default function Page() {
         body: JSON.stringify(passwordForm),
       });
       if (data.token) {
-        window.localStorage.setItem('beyond_app_session_token', data.token);
+        sessionStorageForLogin().setItem('beyond_app_session_token', data.token);
         setAppSessionToken(data.token);
       }
       if (data.user) {
-        window.localStorage.setItem('beyond_app_user', JSON.stringify(data.user));
+        sessionStorageForLogin().setItem('beyond_app_user', JSON.stringify(data.user));
         setCurrentUser(data.user);
       }
       setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -3969,6 +4020,8 @@ export default function Page() {
   }
 
   function logout() {
+    window.sessionStorage.removeItem('beyond_app_session_token');
+    window.sessionStorage.removeItem('beyond_app_user');
     // v41-286: 이 기기의 자동 로그인 토큰을 서버에서도 폐기합니다. (실패해도 화면은 로그아웃)
     const rememberToken = window.localStorage.getItem(REMEMBER_TOKEN_STORAGE_KEY);
     if (rememberToken) {
@@ -6136,7 +6189,8 @@ export default function Page() {
       <main className="login account-login">
         <div className="login-card account-login-card">
           <h1>Beyond OS</h1>
-          <p>개인 계정으로 로그인하거나, 비상용 관리자 비밀번호로 접속합니다.</p>
+          <p>직원은 유쌤포탈의 Slack 인증 또는 개인 계정으로 로그인하세요.</p>
+          <PortalLoginButton />
 
           <div className="login-mode-tabs four">
             <button className={loginMode === 'account' ? 'active' : ''} onClick={() => setLoginMode('account')}>개인 계정 로그인</button>
@@ -6172,7 +6226,7 @@ export default function Page() {
               </label>
               <button onClick={handleAccountLogin}>개인 계정으로 로그인</button>
               {loginError ? <div className="error">{loginError}</div> : null}
-              <div className="hint">승인된 계정 중 비밀번호가 설정된 유저만 접속할 수 있습니다.</div>
+              <div className="hint">포탈에서 이 프로그램을 사용할 수 있는 직원은 첫 Slack 로그인 때 기존 계정이 연결되거나 일반 계정이 만들어집니다.</div>
               <div className="hint">로그인 상태 유지를 켜면 브라우저를 닫았다가 다시 열어도 자동으로 접속됩니다. 비밀번호는 저장하지 않으며, 계정이 비활성화되면 즉시 해지됩니다. 공용 PC에서는 끄세요.</div>
             </div>
           ) : null}

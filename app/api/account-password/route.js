@@ -1,5 +1,5 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
-import { createAppSessionToken, getAuthorizedUser, hashPassword, isAuthorized, unauthorizedResponse, verifyPassword } from '../../../lib/auth';
+import { createAppSessionToken, getAuthorizedUser, getPortalProof, hashPassword, isAuthorized, unauthorizedResponse, verifyPassword } from '../../../lib/auth';
 import { writeUserActionLog } from '../../../lib/actionLog';
 
 export const dynamic = 'force-dynamic';
@@ -87,7 +87,7 @@ export async function POST(request) {
       requirePasswordChange: Boolean(saved.require_password_change),
     };
 
-    const token = createAppSessionToken(saved);
+    const token = createAppSessionToken(saved, undefined, getPortalProof(request));
     return Response.json({ ok: true, token, user: safeUser, message: '비밀번호가 변경되었습니다.' });
   } catch (error) {
     return Response.json({ error: error.message || '비밀번호 변경 중 오류가 발생했습니다.' }, { status: 500 });
