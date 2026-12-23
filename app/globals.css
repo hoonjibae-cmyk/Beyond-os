@@ -6224,6 +6224,24 @@ button.danger {
 
 
 /* v40-60 account request / approval screen */
+.login-card .portal-login-button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  margin: 16px 0;
+  padding: 10px 12px;
+  color: #401b46;
+  background: #fff;
+  border: 1px solid #a886b0;
+  border-radius: 9px;
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 700;
+}
+.login-card .portal-login-button:hover { background: #faf5fb; border-color: #611f69; }
+.login-card .portal-login-button:focus-visible { outline: 3px solid #611f69; outline-offset: 2px; }
 .account-login-card {
   width: min(560px, 94vw);
 }
@@ -19194,6 +19212,11 @@ button.month-summary-chip.month-chip-button:hover{ filter: brightness(0.96); }
 .login-card button{ min-height:40px; padding:0 12px !important; border-radius:var(--ui-r-sm) !important; font-weight:var(--ui-w-med); }
 .login-mode-tabs{ display:inline-grid !important; grid-template-columns:repeat(2, minmax(0,1fr)); width:100% !important; }
 .login-mode-tabs.four{ grid-template-columns:repeat(4, minmax(0,1fr)); }
+.account-login-card .login-mode-tabs.four { margin: 0 0 14px; }
+@media (max-width: 570px) {
+  .account-login-card .login-mode-tabs.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .account-login-card .login-mode-tabs.four button { min-height: 38px !important; padding: 0 3px !important; }
+}
 
 /* ── 10. 좁은 화면 ── */
 @media (max-width:760px){
