@@ -193,7 +193,7 @@ export async function GET(request) {
     // v41-241: 지급 기준 순점수는 상벌점 관리 화면에서 설정합니다. (기본 15점)
     const autoRules = await getPointAutoRules(supabase);
     const threshold = autoRules.rewardThreshold;
-    // v41-256: 학부모 경고 알림 기준(순벌점 N점 이상). 상벌점 관리 화면에서 설정합니다.
+    // 학부모 알림은 승인 본문과 같은 순벌점 10점 이상입니다.
     const penaltyAlertThreshold = autoRules.penaltyAlertThreshold;
     const [pointRows, rewardResult, penaltyResult] = await Promise.all([
       loadPointRows(supabase, studentId, cohortRange),
