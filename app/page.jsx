@@ -17243,10 +17243,10 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
     }
   }
 
-  // v41-156: 벌점 단계 조치 기록 (v41-284: 15·20·30점 모두 '이상')
+  // v41-156: 벌점 단계 조치 기록 (v41-284: 10·20·30점 모두 '이상')
   async function handlePenaltyAction(studentId, stage, action, studentName = '학생', stageLabel = '조치', thresholdLabel = '') {
     const done = action === 'penalty_done';
-    // v41-285: 확인창에 단계 번호(10/20/30) 대신 실제 기준(예: 순벌점 15점 이상)을 씁니다.
+    // v41-285: 확인창에 단계 번호(10/20/30) 대신 실제 기준(예: 순벌점 10점 이상)을 씁니다.
     const stageText = thresholdLabel ? `순벌점 ${thresholdLabel}` : `벌점 ${stage}점 단계`;
     const confirmText = done
       ? `${studentName} 학생 — ${stageText} [${stageLabel}] 안내 알림톡을 발송할까요?\n\n▶ 보호자와 학생 본인에게 상벌점 누적 안내가 실제로 발송됩니다.\n▶ 발송과 함께 이 단계 조치가 완료로 기록되어 목록에서 내려갑니다.\n▶ 이후 새 벌점이 등록되고 기준에 해당하면 다시 대상에 표시됩니다.`
@@ -17809,21 +17809,9 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
               <em>{autoRules.streakWeeks}주 연속으로 명단에 오르면 따로 표시합니다. 표시된 다음 주부터는 다시 1주부터 셉니다.</em>
             </div>
             <div className="field">
-              <label>학부모 경고 알림 기준 순벌점</label>
-              <input
-                type="number"
-                min="1"
-                max="200"
-                value={autoRules.penaltyAlertThreshold}
-                onChange={(e) => updateAutoRules({ penaltyAlertThreshold: Number(e.target.value || 0) })}
-              />
-              <em>
-                순벌점(벌점 - 상점)이 이 점수 <b>이상</b>이면 경고가 뜹니다.
-                {' '}({autoRules.penaltyAlertThreshold}점 설정 → 화면의 <b>순점수 -{autoRules.penaltyAlertThreshold}점 이하</b>부터)
-                {Number(autoRules.penaltyAlertThreshold || 0) > 20
-                  ? ' 20점보다 높게 두면 센터장 면담(20점 이상) 단계가 먼저 뜹니다.'
-                  : ''}
-              </em>
+              <label>학부모 알림 기준 순벌점</label>
+              <input type="number" value={autoRules.penaltyAlertThreshold} readOnly aria-label="학부모 알림 기준 순벌점" />
+              <em>기수 누적 벌점에서 상점을 뺀 순벌점이 <b>10점 이상</b>이면 알림 대상입니다. 화면의 순점수로는 -10점 이하입니다.</em>
             </div>
           </div>
 
@@ -17834,8 +17822,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
             <button type="button" className="secondary" onClick={loadAutoRules} disabled={autoRulesSaving}>되돌리기</button>
           </div>
           <p className="point-auto-rules-note">
-            벌점 단계는 <b>학부모 알림(위 설정값 이상)</b> · 센터장 면담(순벌점 20점 이상) · 제적 검토(순벌점 30점 이상) 세 단계입니다.
-            센터장 면담과 제적 검토 기준은 설정과 무관하게 고정입니다.
+            승인된 알림톡과 동일한 기준을 적용합니다. 순벌점 <b>10점 이상은 학부모 알림</b>, 20점 이상은 센터장 면담, 30점 이상은 즉시 제적 및 익월 재등록 불가입니다.
           </p>
         </div>
       ) : null}
@@ -17920,7 +17907,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
         const activeAlerts = allAlerts.filter((item) => !item.deferred);
         const deferredAlerts = allAlerts.filter((item) => item.deferred);
         if (!allAlerts.length) return null;
-        const threshold = rewardState?.autoRules?.penaltyAlertThreshold ?? 15;
+        const threshold = rewardState?.autoRules?.penaltyAlertThreshold ?? DEFAULT_POINT_AUTO_RULES.penaltyAlertThreshold;
         const renderAlert = (item, inDeferredList) => (
           <article key={`penalty-${item.studentId}`} className={`tone-${item.tone}${inDeferredList ? ' is-deferred' : ''}`}>
             <div className="penalty-stage-alert-student">
@@ -17977,11 +17964,11 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
               </div>
               {activeAlerts.length ? (
                 <span>
-                  순벌점(벌점 - 상점) {threshold}점 <b>이상</b>(화면의 순점수 -{threshold}점 이하) → 학부모 알림 · 20점 이상 → 센터장 면담 · 30점 이상 → 제적 검토.
+                  순벌점(벌점 - 상점) {threshold}점 <b>이상</b>(화면의 순점수 -{threshold}점 이하) → 학부모 알림 · 20점 이상 → 센터장 면담 · 30점 이상 → 즉시 제적 및 익월 재등록 불가.
                   {' '}상점을 받으면 그만큼 상계됩니다. <b>[알림톡 발송]을 누르면 학부모·학생에게 상벌점 누적 안내가 한 번 발송</b>되고 이 경고가 내려갑니다.
                   {' '}완료·보류 후 새 벌점이 등록되고 기준에 해당하면 다시 대상에 표시됩니다.
                   {' '}상위 단계 안내를 완료하면 하위 단계 안내도 포함되며, 상점으로 순벌점이 줄어든 경우 하위 알림을 다시 띄우지 않습니다.
-                  {' '}<b>[보류]</b>를 누르면 카드가 [보류 명단 보기]로 옮겨집니다. 기준은 [자동 상점 기준]에서 바꿀 수 있습니다.
+                  {' '}<b>[보류]</b>를 누르면 카드가 [보류 명단 보기]로 옮겨집니다.
                 </span>
               ) : (
                 <span>지금 조치할 학생은 없습니다. 보류한 학생은 [보류 명단 보기]에서 알림톡을 보낼 수 있습니다.</span>
