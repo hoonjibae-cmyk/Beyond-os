@@ -51,6 +51,7 @@ async function setup(users = []) {
   const state = { allowed: true, jti: crypto.randomUUID(), subject: identity.subject, calls: 0 };
   const env = { APP_SESSION_SECRET: crypto.randomUUID(), BEYOND_DAY_SESSION_SECRET: crypto.randomUUID() };
   const context = vm.createContext({
+    Date: class extends Date { static now() { return Date.now() + (state.elapsed || 0); } },
     Response, Request, URL, URLSearchParams, Buffer, AbortSignal, process: { env },
     async fetch(url, options) {
       state.calls++;
@@ -66,12 +67,13 @@ async function setup(users = []) {
         assert.equal(input.action, 'check');
         assert.equal(input.token, 'renewal');
       }
-      return Response.json({ ...identity, appId: state.wrongApp ? 'unrelated' : id, subject: state.subject, jti: state.jti, renewal: 'renewal' });
+      return Response.json({ ...identity, appId: state.wrongApp ? 'unrelated' : id, subject: state.subject, jti: state.jti, renewal: 'renewal', management: state.management });
     },
   });
   const stubs = {
     'next/server': { NextResponse }, 'node:crypto': crypto, crypto: { default: crypto },
     supabaseAdmin: { getSupabaseAdmin: () => db },
+    'lib/actionLog': { writeUserActionLog: async () => {} },
   };
   const modules = {};
   async function load(name) {
@@ -85,13 +87,14 @@ async function setup(users = []) {
   }
   async function evaluate(name) {
     const mod = await load(name);
-    if (mod.status === 'unlinked') await mod.link(spec => load(spec.split('/').pop() === 'supabaseAdmin' ? 'supabaseAdmin' : spec.replace(/^(\.\.\/)+/, '')));
+    if (mod.status === 'unlinked') await mod.link(spec => load(spec.split('/').pop() === 'supabaseAdmin' ? 'supabaseAdmin' : spec.replace(/^(\.\.\/)+/, '').replace(/^\.\//, 'lib/').replace(/\.js$/, '')));
     await mod.evaluate();
     return mod.namespace;
   }
   const route = await evaluate('app/api/auth/portal/route');
   const me = await evaluate('app/api/account-me/route');
   const password = await evaluate('app/api/account-login/route');
+  const change = await evaluate('app/api/account-password/route');
   const auth = await evaluate('lib/auth');
   const accounts = await evaluate('lib/portalLogin');
   const enter = route.GET(new NextRequest(start));
@@ -103,7 +106,7 @@ async function setup(users = []) {
   const redeem = (from = origin, cookie = '__Host-beyond-verifier=' + state.verifier + '; __Host-beyond-ticket=ticket.signature') =>
     route.POST(new NextRequest(start, { method: 'POST', headers: { ...headers, origin: from, cookie }, body: '{}' }));
   const check = token => me.GET(new Request(origin + '/api/account-me', { headers: { 'x-app-session-token': token } }));
-  return { db, state, enter, callback, redeem, check, auth, accounts, password };
+  return { db, state, enter, callback, redeem, check, auth, accounts, password, change };
 }
 
 test('the app starts an app-specific, cookie-bound portal flow and accepts only the correct origins', async () => {
@@ -181,10 +184,97 @@ test('no fallback account on blocked, pending, ambiguous, mismatched, privileged
 
 test('denied access or an unrelated app reply creates neither accounts nor sessions', async () => {
   const { db, state, redeem } = await setup();
+  state.management = true;
   state.allowed = false;
   assert.equal((await redeem()).status, 403);
   state.allowed = true;
   state.wrongApp = true;
   assert.equal((await redeem()).status, 503);
   assert.equal(db.tables.app_users.length + db.tables.user_action_logs.length, 0);
+});
+
+function assertScope(auth, data, admin) {
+  const request = new Request(origin, { headers: { 'x-app-session-token': data.token } });
+  const server = auth.getAuthorizedUser(request);
+  assert.equal(server.role, admin ? 'super_admin' : 'user');
+  assert.equal(data.user.role, server.role);
+  assert.equal(data.user.id, server.id);
+  assert.equal(auth.canManageUsers(request), admin);
+  assert.equal(auth.hasPermission(request, 'settings'), admin);
+  assert.equal(Boolean(data.user.permissions.userManagement), admin);
+  assert.equal(Boolean(data.user.permissions.settings), admin);
+  if (admin) {
+    for (const tab of ['dashboard','schedules','planner','dailyReports','weeklyReports','ranking',
+      'studentInfo','studentHistory','points','mentoring','attention','blockedStudents','notices','settings','userManagement']) {
+      assert.equal(auth.requireTabPermission(request, tab), null, tab);
+    }
+  }
+}
+
+test('management Slack session can use all menus without creating a permanent administrator', async () => {
+  const { db, state, redeem, check, auth } = await setup();
+  state.management = true;
+  const login = await (await redeem()).json();
+  assertScope(auth, login, true);
+  const row = db.tables.app_users[0];
+  assert.equal(row.role, 'user');
+  assert.equal(row.permissions.userManagement, false);
+  assert.equal(db.tables.user_action_logs[0].payload.management, true);
+  state.elapsed = 180000;
+  const renewed = await (await check(login.token)).json();
+  assertScope(auth, renewed, true);
+  state.elapsed = 310000;
+  assert.equal(auth.parseAppSessionToken(login.token).role, 'user');
+  assertScope(auth, renewed, true);
+  state.management = false;
+  const moved = await (await check(renewed.token)).json();
+  assertScope(auth, moved, false);
+  assert.equal(db.tables.app_users.length, 1);
+  state.allowed = false;
+  assert.equal((await check(moved.token)).status, 401);
+});
+
+test('existing staff get management access only via Slack, including after password change', async () => {
+  const row = structuredClone(existing);
+  const { state, redeem, check, auth, password, change } = await setup([row]);
+  const currentPassword = crypto.randomUUID(), newPassword = crypto.randomUUID();
+  const { hash, salt } = auth.hashPassword(currentPassword);
+  Object.assign(row, { password_hash: hash, password_salt: salt });
+  state.management = true;
+  const login = await (await redeem()).json();
+  assertScope(auth, login, true);
+  assert.equal(login.user.id, existing.id);
+  assert.equal(row.password_hash, hash);
+  assert.deepEqual(row.permissions, existing.permissions);
+  const changed = await change.POST(new Request(origin + '/api/account-password', {
+    method: 'POST', headers: { 'x-app-session-token': login.token },
+    body: JSON.stringify({ currentPassword, newPassword, confirmPassword: newPassword }),
+  }));
+  assert.equal(changed.status, 200);
+  assertScope(auth, await changed.json(), true);
+  const basic = await password.POST(new Request(origin + '/api/account-login', {
+    method: 'POST', body: JSON.stringify({ username: row.username, password: newPassword, management: true }),
+  }));
+  const data = await basic.json();
+  assertScope(auth, data, false);
+  assertScope(auth, await (await check(data.token)).json(), false);
+  assert.equal(data.user.permissions.ranking, false);
+  assert.equal(row.role, 'user');
+  assert.deepEqual(row.permissions, existing.permissions);
+});
+
+test('only a boolean grant from the portal elevates, and existing account safeguards still apply', async () => {
+  for (const value of [false, undefined, 'true', 1]) {
+    const { state, redeem, auth } = await setup();
+    state.management = value;
+    assertScope(auth, await (await redeem()).json(), false);
+  }
+  for (const props of [{ status: 'inactive' }, { status: 'pending' }, { username: 'owner' },
+    { role: 'super_admin' }, { locked_until: new Date(Date.now()+60000).toISOString() }]) {
+    const { state, redeem, db } = await setup([{ ...existing, ...props }]);
+    state.management = true;
+    assert.ok([403,409,423].includes((await redeem()).status));
+    assert.equal(db.tables.app_users.length, 1);
+    assert.equal(db.tables.user_action_logs.length, 0);
+  }
 });

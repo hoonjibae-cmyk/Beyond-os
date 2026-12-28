@@ -1,6 +1,6 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
-import { createAppSessionToken, getAuthorizedUser, getPortalProof, unauthorizedResponse } from '../../../lib/auth';
-import { ensureActive, PortalError, verifyPortal } from '../../../lib/portalLogin';
+import { getAuthorizedUser, getPortalProof, unauthorizedResponse } from '../../../lib/auth';
+import { accountSession, PortalError, refreshPortalAccess } from '../../../lib/portalLogin';
 import { revokeRememberTokensForUser } from '../../../lib/rememberLogin';
 
 export const dynamic = 'force-dynamic';
@@ -52,27 +52,8 @@ export async function GET(request) {
       );
     }
 
-    let renewal = null;
-    if (proof) {
-      ensureActive(row);
-      const access = await verifyPortal(proof);
-      if (!row.portal_subject || access.subject !== row.portal_subject) throw new PortalError('포탈 계정 연결을 확인해 주세요.');
-      renewal = access.renewal;
-    }
-
-    const safeUser = {
-      id: row.id,
-      username: row.username,
-      displayName: row.display_name || row.username,
-      email: row.email,
-      phone: row.phone,
-      role: row.role,
-      status: row.status,
-      permissions: row.permissions || {},
-      requirePasswordChange: Boolean(row.require_password_change),
-    };
-
-    return Response.json({ ok: true, checked: true, user: safeUser, token: createAppSessionToken(row, undefined, renewal) });
+    const access = await refreshPortalAccess(row, proof);
+    return Response.json({ ok: true, checked: true, ...accountSession(row, access) });
   } catch (error) {
     if (error instanceof PortalError) {
       return Response.json({ error: error.message, reason: 'portal' }, { status: 401 });

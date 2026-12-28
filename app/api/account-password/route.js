@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
-import { createAppSessionToken, getAuthorizedUser, getPortalProof, hashPassword, isAuthorized, unauthorizedResponse, verifyPassword } from '../../../lib/auth';
+import { getAuthorizedUser, getPortalProof, hashPassword, isAuthorized, unauthorizedResponse, verifyPassword } from '../../../lib/auth';
+import { accountSession, PortalError, refreshPortalAccess } from '../../../lib/portalLogin';
 import { writeUserActionLog } from '../../../lib/actionLog';
 
 export const dynamic = 'force-dynamic';
@@ -32,10 +33,12 @@ export async function POST(request) {
     }
 
     const supabase = getSupabaseAdmin();
+    const proof = getPortalProof(request);
+    const columns = 'id, username, display_name, email, phone, role, status, permissions, password_hash, password_salt';
 
     const { data: user, error } = await supabase
       .from('app_users')
-      .select('id, username, display_name, email, phone, role, status, permissions, password_hash, password_salt')
+      .select(proof ? columns + ',portal_subject,locked_until' : columns)
       .eq('id', actor.id)
       .maybeSingle();
 
@@ -49,6 +52,7 @@ export async function POST(request) {
       return Response.json({ error: '현재 비밀번호가 맞지 않습니다.' }, { status: 401 });
     }
 
+    const access = await refreshPortalAccess(user, proof);
     const { salt, hash } = hashPassword(newPassword);
     const { data: saved, error: updateError } = await supabase
       .from('app_users')
@@ -75,21 +79,9 @@ export async function POST(request) {
       payload: { self: true },
     });
 
-    const safeUser = {
-      id: saved.id,
-      username: saved.username,
-      displayName: saved.display_name || saved.username,
-      email: saved.email,
-      phone: saved.phone,
-      role: saved.role,
-      status: saved.status,
-      permissions: saved.permissions || {},
-      requirePasswordChange: Boolean(saved.require_password_change),
-    };
-
-    const token = createAppSessionToken(saved, undefined, getPortalProof(request));
-    return Response.json({ ok: true, token, user: safeUser, message: '비밀번호가 변경되었습니다.' });
+    return Response.json({ ok: true, ...accountSession(saved, access), message: '비밀번호가 변경되었습니다.' });
   } catch (error) {
+    if (error instanceof PortalError) return Response.json({ error: error.message }, { status: 401 });
     return Response.json({ error: error.message || '비밀번호 변경 중 오류가 발생했습니다.' }, { status: 500 });
   }
 }
