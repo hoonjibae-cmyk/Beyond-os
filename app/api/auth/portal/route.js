@@ -1,10 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '../../../../lib/supabaseAdmin';
-import { createAppSessionToken } from '../../../../lib/auth';
-import { toSafeUser } from '../../../../lib/rememberLogin';
 import {
-  APP_ID, APP_ORIGIN, PORTAL, PortalError, signInPortalUser, verifyPortal,
+  APP_ID, APP_ORIGIN, PORTAL, PortalError, accountSession, signInPortalUser, verifyPortal,
 } from '../../../../lib/portalLogin';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +50,7 @@ export async function POST(request) {
   try {
     const proof = await verifyPortal(request.cookies.get(ticketCookie)?.value, request.cookies.get(verifierCookie)?.value || '');
     const row = await signInPortalUser(getSupabaseAdmin(), proof);
-    return finish({ ok: true, user: toSafeUser(row), token: createAppSessionToken(row, undefined, proof.renewal) }, 200);
+    return finish({ ok: true, ...accountSession(row, proof) }, 200);
   } catch (error) {
     if (error instanceof PortalError) return finish({ error: error.message }, error.status);
     return finish({ error: '포탈 로그인에 실패했습니다. 다시 시도하거나 개인 계정으로 로그인해 주세요.' }, 503);

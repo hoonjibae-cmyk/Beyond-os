@@ -3939,7 +3939,8 @@ export default function Page() {
       moved: false,
     };
     try {
-      target.setPointerCapture?.(event.pointerId);
+      // Keep the click on the pressed menu button while drag events bubble to the nav.
+      event.target.setPointerCapture?.(event.pointerId);
     } catch {}
   }
 
@@ -3955,7 +3956,7 @@ export default function Page() {
   function handleNavPointerEnd(event) {
     if (!isMobileNavEvent()) return;
     try {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      event.target.releasePointerCapture?.(event.pointerId);
     } catch {}
     window.setTimeout(() => {
       mobileNavDragRef.current.active = false;
