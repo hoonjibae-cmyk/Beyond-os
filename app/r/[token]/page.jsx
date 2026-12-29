@@ -1,3 +1,4 @@
+import { readShareablePlanner, shareablePlanners } from '../../../lib/plannerVisibility';
 import { BRAND_NAME, BRAND_SPACE_NAME, BRAND_CONTACT_PHONE, BRAND_CONTACT_TEL, brandLine, brandContactLine } from '../../../lib/brand';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { calculateScheduledPureStudyMinutes } from '../../../lib/studyTime';
@@ -94,14 +95,14 @@ async function getWeeklyPlannerImages(supabase, studentId, startDate, endDate) {
     if (!studentId || !startDate || !endDate) return [];
     const { data: rows, error } = await supabase
       .from('planner_photos')
-      .select('planner_date,file_path,photo_url,rotation')
+      .select('id,planner_date,file_path,photo_url,rotation')
       .eq('student_id', studentId)
       .gte('planner_date', startDate)
       .lte('planner_date', endDate)
       .order('planner_date', { ascending: true });
     if (error) throw error;
 
-    const items = (rows || [])
+    const items = (await shareablePlanners(supabase, rows))
       .map((row) => ({
         date: row.planner_date,
         path: row.file_path || row.photo_url,
@@ -598,13 +599,6 @@ function getDailyCheckSummary(session = {}, variables = {}, events = [], dailyPo
   return formatDailyIssues(cleanedIssues);
 }
 
-function getPlannerUrl(report = {}, planner = {}) {
-  const payload = safePayload(report);
-  // v41-110: 매 요청마다 새로 발급한 서명 URL을 우선 사용합니다.
-  // 리포트 생성 시 저장된 서명 URL(plannerImageUrl)은 유효기간이 지나면 깨지므로,
-  // 지난 날짜 리포트를 다시 열 때 이미지가 안 뜨던 문제를 방지합니다.
-  return planner.signedUrl || payload.plannerImageUrl || '';
-}
 
 function cleanText(value) {
   return String(value || '').replace(/\r\n/g, '\n').trim();
@@ -895,12 +889,7 @@ function ErrorPage({ title, message }) {
 async function getPlannerImage(supabase, session) {
   try {
     if (!session?.student_id || !session?.session_date) return null;
-    const { data: planner } = await supabase
-      .from('planner_photos')
-      .select('*')
-      .eq('student_id', session.student_id)
-      .eq('planner_date', session.session_date)
-      .maybeSingle();
+    const planner = await readShareablePlanner(supabase, session);
 
     const path = planner?.file_path || planner?.photo_url;
     if (!path) return planner ? { ...planner, signedUrl: '' } : null;
@@ -1173,7 +1162,7 @@ export default async function PublicReportPage({ params }) {
   const savedWeeklyDetailRows = getWeeklyDetailRows(weeklySummary);
   const weeklyDetailRows = savedWeeklyDetailRows.length ? savedWeeklyDetailRows : liveWeeklyRows;
   // v41-224: 위클리로 보내는 설정이면 데일리에는 플래너 칸을 그리지 않습니다.
-  const dailyPlannerUrl = (!isWeekly && plannerImageTarget === 'daily') ? getPlannerUrl(report, planner || {}) : '';
+  const dailyPlannerUrl = (!isWeekly && plannerImageTarget === 'daily') ? (planner?.signedUrl || '') : '';
   const dailyPlannerRotation = normalizePlannerRotation(planner?.rotation);
   const dailyLearningText = !isWeekly ? extractDailyLearningText(report.report_text) : '';
   // v41-108: 실시간 순찰 체크를 우선 사용하고, 없을 때만 저장된 리포트 텍스트 스냅샷으로 폴백합니다.
@@ -1415,6 +1404,7 @@ export default async function PublicReportPage({ params }) {
 
           {dailyPlannerUrl ? (
             <Card title="플래너 이미지" className="planner-card">
+              <p style={{ margin: '0 0 12px', color: '#475569', fontSize: 14 }}>전날 작성한 플래너입니다.</p>
               {/* v41-235: 저장된 각도로 돌려 보여 줍니다. 사진 파일은 그대로라
                   이미 발송한 리포트도 각도를 고치면 다음에 열 때 반영됩니다.
                   회전은 원래 자리를 그대로 차지하므로, 90°/270° 일 때는 정사각 틀
