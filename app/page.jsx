@@ -1,6 +1,7 @@
 'use client';
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
+import { PlannerInbox, PlannerWorkspace } from './components/PlannerCare';
 import PortalLoginButton from './components/PortalLoginButton';
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -149,7 +150,7 @@ const BUTTON_STATUS = [
 const TABS = [
   ['dashboard', '메인 대시보드'],
   ['schedules', '학생 시간표'],
-  ['planner', '데일리 플래너 업로드'],
+  ['planner', '플래너 관리'],
   ['dailyReports', '데일리 리포트'],
   ['weeklyReports', '위클리 리포트'],
   ['ranking', '순공시간 랭킹보드'],
@@ -166,7 +167,7 @@ const TABS = [
 const USER_PERMISSION_TABS = [
   ['dashboard', '메인 대시보드'],
   ['schedules', '학생 시간표'],
-  ['planner', '데일리 플래너 업로드'],
+  ['planner', '플래너 관리'],
   ['dailyReports', '데일리 리포트'],
   ['weeklyReports', '위클리 리포트'],
   ['ranking', '순공시간 랭킹보드'],
@@ -6406,6 +6407,7 @@ export default function Page() {
                 <span className="utility-label">{view === 'map' ? '리스트' : '배치도'}</span>
               </button>
             ) : null}
+            {!isRankingBroadcast && appSessionToken && hasPagePermission(currentUser, 'planner') && <PlannerInbox key={currentUser?.id} apiFetch={apiFetch} />}
             <button type="button" className="utility-action account" onClick={() => setAccountModalOpen(true)} title="내 계정" aria-label="내 계정">
               <span className="utility-icon" aria-hidden="true">♙</span>
               <span className="utility-label">내 계정</span>
@@ -6487,16 +6489,18 @@ export default function Page() {
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'planner' ? (
-          <PlannerTab
-            students={scopedStudents}
-            planners={planners}
-            plannerDate={plannerDate}
-            setPlannerDate={setPlannerDate}
-            loadPlanners={loadPlanners}
-            runPlannerDiagnostics={runPlannerDiagnostics}
-            uploadPlannerFile={uploadPlannerFile}
-            rotatePlannerPhoto={rotatePlannerPhoto}
-          />
+          <PlannerWorkspace key={cohortScopeId} students={scopedStudents} plannerDate={plannerDate} setPlannerDate={setPlannerDate} apiFetch={apiFetch}>
+            <PlannerTab
+              students={scopedStudents}
+              planners={planners}
+              plannerDate={plannerDate}
+              setPlannerDate={setPlannerDate}
+              loadPlanners={loadPlanners}
+              runPlannerDiagnostics={runPlannerDiagnostics}
+              uploadPlannerFile={uploadPlannerFile}
+              rotatePlannerPhoto={rotatePlannerPhoto}
+            />
+          </PlannerWorkspace>
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'dailyReports' ? (

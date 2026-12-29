@@ -1,3 +1,4 @@
+import { readShareablePlanner } from '../../../lib/plannerVisibility';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isAuthorized, unauthorizedResponse } from '../../../lib/auth';
 import { formatMinutes, getKstDateString, diffMinutes } from '../../../lib/date';
@@ -309,12 +310,7 @@ export async function POST(request) {
     let plannerImageUrl = null;
     let plannerFileName = null;
     try {
-      const { data: planner } = await supabase
-        .from('planner_photos')
-        .select('*')
-        .eq('student_id', session.student_id)
-        .eq('planner_date', session.session_date)
-        .maybeSingle();
+      const planner = await readShareablePlanner(supabase, session);
 
       if (planner?.id) {
         plannerFileName = planner.file_name || null;

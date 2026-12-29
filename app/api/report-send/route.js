@@ -1,3 +1,4 @@
+import { readShareablePlanner } from '../../../lib/plannerVisibility';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isDuplicateReportAttempt, DUPLICATE_REPORT_MESSAGE } from '../../../lib/reportDelivery';
 import { getAuthorizedUser, isAuthorized, unauthorizedResponse, requireTabPermission } from '../../../lib/auth';
@@ -389,12 +390,7 @@ function createDailyTemplateVariables({ student = {}, session = {}, report = {},
 
 async function getPlannerImageUrl(supabase, session) {
   try {
-    const { data: planner } = await supabase
-      .from('planner_photos')
-      .select('*')
-      .eq('student_id', session.student_id)
-      .eq('planner_date', session.session_date)
-      .maybeSingle();
+    const planner = await readShareablePlanner(supabase, session);
 
     const path = planner?.file_path || planner?.photo_url;
     if (!path) return { planner, plannerImageUrl: null };
