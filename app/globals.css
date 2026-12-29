@@ -19591,3 +19591,54 @@ button.month-summary-chip.month-chip-button:hover{ filter: brightness(0.96); }
 
 /* v41-294: 등하원 변경 시 자동 취소될 외출 안내 */
 .schedule-prune-hint { color: #b45309; background: #fffbeb; border: 1px dashed #f5d58a; border-radius: var(--ui-r-sm, 8px); padding: 6px 10px; font-size: 12px; line-height: 1.45; margin: 2px 0 8px; }
+
+/* 상벌점 관리 상단의 주간 순공시간 기준 */
+.weekly-tier-overview, .weekly-tier-actions, .weekly-tier-values, .weekly-tier-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.weekly-tier-overview {
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  gap: 10px 16px;
+  border-radius: 14px;
+  border: 1px solid #dbe4f5;
+  background: #f6f9ff;
+  color: #343e57;
+  font-size: 13px;
+}
+.weekly-tier-title strong { font-weight: 850; }
+.weekly-tier-title span, .weekly-tier-note { font-size: 12px; color: #635f57; }
+.weekly-tier-values { flex: 1 1 450px; gap: 6px; }
+.weekly-tier-values span {
+  display: inline-flex;
+  gap: 7px;
+  align-items: baseline;
+  border: 1px solid #dee6f4;
+  background: white;
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.weekly-tier-values b { font-weight: 850; color: #255ac1; }
+.weekly-tier-overview button { margin-left: auto; }
+.weekly-tier-editor { margin: 4px 0 14px; min-inline-size: 0; }
+.weekly-tier-legend { padding: 0 6px; font-size: 14px; font-weight: 850; }
+.weekly-tier-editor .weekly-tier-points input { width: 82px; }
+.weekly-tier-actions { gap: 8px; }
+.weekly-tier-actions button:first-child { margin-right: auto; }
+.weekly-tier-feedback { font-size: 13px; color: #244472; margin: 6px 0 12px; font-weight: 700; }
+@media (max-width: 680px) {
+  .weekly-tier-overview, .weekly-tier-editor { padding: 10px; }
+  .weekly-tier-overview .weekly-tier-values { flex-basis: 100%; order: 1; }
+  .weekly-tier-editor .point-auto-tier-row { padding: 9px; gap: 8px; }
+  .weekly-tier-editor .point-auto-tier-index { display: none; }
+  .weekly-tier-editor .point-auto-tier-row .field.grow { min-width: 110px; flex-basis: 115px; }
+  .weekly-tier-editor .point-auto-time-input input { width: 58px; min-width: 0; }
+  .weekly-tier-note { flex: 1 1 100%; order: -1; }
+}
