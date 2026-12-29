@@ -24,7 +24,9 @@ import { AUDIO_POLICIES, getAudioPolicy, getAudioPolicyLabel } from '../lib/audi
 import { MENTOR_COMMENT_TARGETS, DEFAULT_MENTOR_COMMENT_TARGET, getMentorCommentTarget, normalizeMentorCommentTarget } from '../lib/mentorCommentTarget';
 import { PLANNER_IMAGE_TARGETS, DEFAULT_PLANNER_IMAGE_TARGET, getPlannerImageTarget, normalizePlannerImageTarget } from '../lib/plannerImageTarget';
 import { getWeeklyInterviewTitle } from '../lib/weeklyInterview';
-import { DEFAULT_POINT_AUTO_RULES, SAMPLE_POINT_AUTO_TIERS, MAX_AUTO_TIERS, normalizePointAutoRules, formatMinutesKo, getAutoAwardKindLabel } from '../lib/pointAutoRules';
+import { WeeklyTierSummary, WeeklyTierEditor } from './components/WeeklyStudyTiers';
+import { toTierDraft, readTierDraft } from '../lib/weeklyTierEditor';
+import { DEFAULT_POINT_AUTO_RULES, normalizePointAutoRules, formatMinutesKo, getAutoAwardKindLabel } from '../lib/pointAutoRules';
 import { normalizePlannerRotation, turnPlannerRotation, isPlannerRotationSideways } from '../lib/plannerRotation';
 import { FOCUS_MAX, FOCUS_LABELS, normalizeFocusRating, getFocusLabel, summarizeFocusRatings } from '../lib/focusRating';
 import { SCHEDULE_STATUS_LABELS, formatScheduleTime, kstDateTimeToIso, validateScheduledAt, getReportDateConfirmation, isoToKstParts } from '../lib/reportSchedules';
@@ -17016,6 +17018,10 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
   // v41-241: 주간 순공 자동 상점 구간표 / 상품 지급 기준 설정
   const [autoRules, setAutoRules] = useState(DEFAULT_POINT_AUTO_RULES);
   const [autoRulesOpen, setAutoRulesOpen] = useState(false);
+  const [savedRules, setSavedRules] = useState(null);
+  const [tierDraft, setTierDraft] = useState([]);
+  const [rulesLoadError, setRulesLoadError] = useState('');
+  const [rulesFeedback, setRulesFeedback] = useState('');
   const [autoRulesSaving, setAutoRulesSaving] = useState(false);
   const [studyAlertSending, setStudyAlertSending] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -17119,13 +17125,32 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
   }
 
   // v41-241: 자동 상점 구간표와 지급 기준을 읽습니다.
+  function acceptAutoRules(data) {
+    const rules = normalizePointAutoRules(data.rules);
+    setSavedRules({ rules, updatedAt: data.updatedAt || null });
+    setAutoRules(rules);
+    setTierDraft(toTierDraft(rules.tiers));
+    setRulesLoadError('');
+  }
+
   async function loadAutoRules() {
     try {
+      setRulesLoadError('');
+      setRulesFeedback('');
       const data = await apiFetch('/api/point-auto-rules');
-      setAutoRules(normalizePointAutoRules(data?.rules || DEFAULT_POINT_AUTO_RULES));
+      if (!data?.rules || data.warning) throw new Error('기준을 불러오지 못했습니다.');
+      acceptAutoRules(data);
     } catch {
-      // 설정을 못 읽어도 화면은 떠야 합니다. 기본값으로 둡니다.
+      setRulesLoadError('자동 상점 기준을 불러오지 못했습니다.');
     }
+  }
+
+  function changeRulesView(view) {
+    if (!savedRules || autoRulesSaving) return;
+    setRulesFeedback('');
+    setAutoRules(savedRules.rules);
+    setTierDraft(toTierDraft(savedRules.rules.tiers));
+    setAutoRulesOpen(view);
   }
 
   function updateAutoRules(patch) {
@@ -17150,41 +17175,36 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
     }
   }
 
-  function updateAutoTier(index, patch) {
-    setAutoRules((prev) => ({
-      ...prev,
-      tiers: (prev.tiers || []).map((tier, i) => (i === index ? { ...tier, ...patch } : tier)),
-    }));
-  }
-
-  function addAutoTier() {
-    setAutoRules((prev) => {
-      if ((prev.tiers || []).length >= MAX_AUTO_TIERS) return prev;
-      return { ...prev, tiers: [...(prev.tiers || []), { minMinutes: 0, points: 1, label: '' }] };
-    });
-  }
-
-  function removeAutoTier(index) {
-    setAutoRules((prev) => ({ ...prev, tiers: (prev.tiers || []).filter((_, i) => i !== index) }));
-  }
-
   async function saveAutoRules() {
-    const cleaned = normalizePointAutoRules(autoRules);
+    if (!savedRules || autoRulesSaving) return;
+    const quick = autoRulesOpen === 'tiers';
+    const parsed = readTierDraft(tierDraft);
+    if (parsed.error) { setRulesFeedback(parsed.error); return; }
+    const cleaned = normalizePointAutoRules({ ...autoRules, tiers: parsed.tiers });
     const givesPerfect = cleaned.perfectAttendanceEnabled && cleaned.perfectAttendancePoints > 0;
-    if (cleaned.autoRewardEnabled && !cleaned.tiers.length && !givesPerfect) {
+    if (!cleaned.tiers.length && savedRules.rules.tiers.length) {
+      if (!confirm('순공시간 구간을 모두 삭제할까요? 다음 집계부터 순공시간 상점은 부여되지 않습니다.')) return;
+    } else if (cleaned.autoRewardEnabled && !cleaned.tiers.length && !givesPerfect) {
       const goOn = confirm('순공시간 구간이 하나도 없고 주간 개근 상점도 0점입니다.\n\n이대로 저장하면 자동 상점은 부여되지 않습니다. 계속할까요?');
       if (!goOn) return;
     }
     try {
+      setRulesFeedback('');
       setAutoRulesSaving(true);
       const data = await apiFetch('/api/point-auto-rules', {
         method: 'POST',
-        body: JSON.stringify({ rules: cleaned }),
+        body: JSON.stringify(quick
+          ? { scope: 'tiers', draft: tierDraft, updatedAt: savedRules.updatedAt }
+          : { rules: cleaned, updatedAt: savedRules.updatedAt }),
       });
-      setAutoRules(normalizePointAutoRules(data?.rules || cleaned));
+      if (!data?.saved || !data.rules) throw new Error('저장 결과를 확인해 주세요.');
+      acceptAutoRules(data);
+      if (quick) setAutoRulesOpen(false);
+      setRulesFeedback(quick ? '주간 순공시간 기준을 저장했습니다.' : '자동 상점 기준을 저장했습니다.');
       setMessage?.('자동 상점 기준을 저장했습니다.');
       await loadRewardState();
     } catch (error) {
+      setRulesFeedback(error.message || '자동 상점 기준 저장 실패');
       setMessage?.(error.message || '자동 상점 기준 저장 실패');
     } finally {
       setAutoRulesSaving(false);
@@ -17489,16 +17509,33 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
         </div>
         <div className="planner-head-actions">
           <button
-            className={autoRulesOpen ? 'primary section-action' : 'secondary section-action'}
-            onClick={() => setAutoRulesOpen((prev) => !prev)}
+            type="button"
+            className={autoRulesOpen === 'all' ? 'primary section-action' : 'secondary section-action'}
+            disabled={!savedRules || autoRulesSaving || autoRulesOpen === 'tiers'}
+            aria-expanded={autoRulesOpen === 'all'}
+            onClick={() => changeRulesView(autoRulesOpen ? false : 'all')}
           >
-            자동 상점 기준
+            {autoRulesOpen === 'all' ? '설정 닫기' : '자동 상점 기준'}
           </button>
         </div>
       </div>
 
       {/* v41-241: 주간 순공 자동 상점 구간표 + 상품 지급 기준 */}
-      {autoRulesOpen ? (
+      {!autoRulesOpen && (
+        <WeeklyTierSummary rules={savedRules?.rules} error={rulesLoadError} onRetry={loadAutoRules}
+          onEdit={() => changeRulesView('tiers')} />
+      )}
+      {autoRulesOpen === 'tiers' && (
+        <WeeklyTierEditor draft={tierDraft} onChange={rows => { setTierDraft(rows); setRulesFeedback(''); }} disabled={autoRulesSaving}>
+          <span className="weekly-tier-note">{autoRules.autoRewardEnabled
+            ? '다음 월요일 오전 6시 집계부터 적용됩니다.'
+            : '자동 상점이 꺼져 있습니다. 자동 상점 기준에서 켜세요.'}</span>
+          <button type="button" className="secondary" onClick={() => changeRulesView(false)}>취소</button>
+          <button type="button" className="primary" onClick={saveAutoRules}>{autoRulesSaving ? '저장 중…' : '시간 기준 저장'}</button>
+        </WeeklyTierEditor>
+      )}
+      {autoRulesOpen !== 'all' && rulesFeedback && <p className="weekly-tier-feedback" role="status">{rulesFeedback}</p>}
+      {autoRulesOpen === 'all' ? (
         <div className="point-auto-rules-card clean-panel">
           <div className="point-auto-rules-head">
             <div>
@@ -17508,7 +17545,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
                 이어서 전체 학생 순점수를 한 번 스캔해 상품 지급 대상 명단을 만듭니다.
               </span>
             </div>
-            <button type="button" className="secondary" onClick={() => setAutoRulesOpen(false)}>닫기</button>
+            <button type="button" className="secondary" disabled={autoRulesSaving} onClick={() => changeRulesView(false)}>닫기</button>
           </div>
 
           <label className="point-auto-toggle">
@@ -17520,79 +17557,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
             <span>주간 순공 자동 상점 사용</span>
           </label>
 
-          <div className="point-auto-tier-block">
-            <div className="point-auto-tier-head">
-              <strong>순공시간 구간표</strong>
-              <span>위에서부터 처음 걸리는 구간 하나만 적용됩니다. 기준은 <b>이상</b>입니다. 한 번도 등원하지 않은 주는 부여하지 않습니다.</span>
-            </div>
-            {(autoRules.tiers || []).length ? (
-              <div className="point-auto-tier-list">
-                {(autoRules.tiers || []).map((tier, index) => {
-                  const minutes = Math.max(0, Number(tier.minMinutes || 0));
-                  return (
-                    <div key={`tier-${index}`} className="point-auto-tier-row">
-                      <span className="point-auto-tier-index">{index + 1}</span>
-                      <div className="field">
-                        <label>주간 순공</label>
-                        <div className="point-auto-time-input">
-                          <input
-                            type="number"
-                            min="0"
-                            max="200"
-                            value={Math.floor(minutes / 60)}
-                            onChange={(e) => updateAutoTier(index, { minMinutes: Math.max(0, Number(e.target.value || 0)) * 60 + (minutes % 60) })}
-                          />
-                          <em>시간</em>
-                          <input
-                            type="number"
-                            min="0"
-                            max="59"
-                            value={minutes % 60}
-                            onChange={(e) => updateAutoTier(index, { minMinutes: Math.floor(minutes / 60) * 60 + Math.min(59, Math.max(0, Number(e.target.value || 0))) })}
-                          />
-                          <em>분 이상</em>
-                        </div>
-                      </div>
-                      <div className="field">
-                        <label>상점</label>
-                        <input
-                          type="number"
-                          min="1"
-                          max="100"
-                          value={tier.points}
-                          onChange={(e) => updateAutoTier(index, { points: Number(e.target.value || 0) })}
-                        />
-                      </div>
-                      <div className="field grow">
-                        <label>구간 이름 (선택)</label>
-                        <input
-                          value={tier.label || ''}
-                          onChange={(e) => updateAutoTier(index, { label: e.target.value })}
-                          placeholder="예: 최우수 / 우수"
-                        />
-                      </div>
-                      <button type="button" className="secondary" onClick={() => removeAutoTier(index)}>삭제</button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="point-auto-tier-empty">
-                구간이 아직 없습니다. 저장해도 자동 상점은 부여되지 않습니다.
-                <button type="button" className="secondary" onClick={() => updateAutoRules({ tiers: SAMPLE_POINT_AUTO_TIERS.map((tier) => ({ ...tier })) })}>
-                  예시 구간 넣기
-                </button>
-              </div>
-            )}
-            <button
-              type="button"
-              className="secondary"
-              onClick={addAutoTier}
-              disabled={(autoRules.tiers || []).length >= MAX_AUTO_TIERS}
-            >
-              구간 추가
-            </button>
-          </div>
+          <WeeklyTierEditor draft={tierDraft} onChange={rows => { setTierDraft(rows); setRulesFeedback(''); }} disabled={autoRulesSaving} />
 
           <div className="point-auto-perfect-block">
             <div className="point-auto-tier-head">
@@ -17816,6 +17781,7 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
             </div>
           </div>
 
+          {(rulesFeedback || rulesLoadError) && <p className="weekly-tier-feedback" role="status">{rulesFeedback || rulesLoadError}</p>}
           <div className="point-auto-rules-actions">
             <button type="button" className="primary" onClick={saveAutoRules} disabled={autoRulesSaving}>
               {autoRulesSaving ? '저장 중...' : '기준 저장'}
