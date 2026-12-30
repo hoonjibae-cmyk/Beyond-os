@@ -1,0 +1,62 @@
+.next-enrollment {
+  min-width: 0;
+  margin: 8px 0 12px;
+  font-size: 13px;
+  color: #5c6573;
+  line-height: 1.45;
+}
+.next-enrollment.has-plan {
+  border: 1px solid #c7e6df;
+  border-radius: 11px;
+  padding: 9px 12px;
+  background: #f1fbf7;
+}
+.next-enrollment-header, .next-enrollment-controls, .next-enrollment-tag {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+}
+.next-enrollment-header { justify-content: space-between; font-weight: 600; }
+.next-enrollment-labels { min-width: 0; flex: 1 1 145px; }
+.next-enrollment-tag { color: #116754; overflow-wrap: anywhere; }
+.next-enrollment-tag + .next-enrollment-tag { margin-top: 6px; }
+.next-enrollment-tag strong { font-size: 14px; }
+.next-enrollment-tag small { font-weight: 500; font-size: 12px; color: #397167; }
+.next-enrollment button {
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid #d3dfdf;
+  background: #fff;
+  color: #35534e;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.next-enrollment button:not(:disabled):hover { background: #e2f4ee; border-color: #80bcaf; }
+.next-enrollment button:disabled { opacity: .55; cursor: default; }
+.next-enrollment-editor { margin-top: 10px; }
+.next-enrollment-editor input {
+  width: 100%;
+  min-width: 0;
+  font-size: 14px;
+  background: #fff;
+  border: 1px solid #afcfc7;
+  color: #172f2a;
+  padding: 8px 9px;
+  border-radius: 8px;
+}
+.next-enrollment-editor p { font-size: 12px; line-height: 1.5; color: #506763; margin: 9px 0; }
+.next-enrollment-controls { margin-top: 7px; gap: 6px; }
+.next-enrollment-controls:last-child { justify-content: flex-end; }
+.next-enrollment button.save { background: #116754; color: white; border-color: #116754; }
+.next-enrollment button.save:not(:disabled):hover { background: #0f5043; }
+.next-enrollment button.remove { margin-right: auto; color: #b33230; }
+.next-enrollment [role="alert"] { color: #ab3524; font-size: 12px; margin-top: 6px; }
