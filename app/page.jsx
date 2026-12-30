@@ -1,6 +1,7 @@
 'use client';
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
+import UpcomingEnrollment from './components/UpcomingEnrollment';
 import { PlannerInbox, PlannerWorkspace } from './components/PlannerCare';
 import PortalLoginButton from './components/PortalLoginButton';
 
@@ -6802,6 +6803,9 @@ export default function Page() {
               {form.enrollmentBlock?.blocked ? (
                 <div className="enroll-block-detail"><span>사유: {form.enrollmentBlock.reason || '사유 미입력'}</span></div>
               ) : null}
+              {activeTab === 'dashboard' && isActiveTabAllowed && (
+                <UpcomingEnrollment studentId={form.studentId} cohortId={cohortScopeId} cohorts={cohortOptions} apiFetch={apiFetch} />
+              )}
               <div className="info-grid compact-student-info-grid">
                 <div className="info-item"><span>학교</span><strong>{form.school || '-'}</strong></div>
                 <div className="info-item"><span>학년</span><strong>{form.grade || '-'}</strong></div>
@@ -20261,6 +20265,8 @@ function StudentInfoTab({ students = [], apiFetch, currentUser, setMessage, focu
                   <span>등록불가 사유: {getEnrollmentBlock(selectedStudent).reason || '사유 미입력'}</span>
                 </div>
               ) : null}
+              <UpcomingEnrollment studentId={selectedStudent.id} cohortId={cohortProps.cohortScopeId}
+                cohorts={cohortProps.cohortOptions} apiFetch={apiFetch} />
               <dl className="sinfo-fields">
                 <div><dt>학교</dt><dd>{selectedStudent.school || '-'}</dd></div>
                 <div><dt>학년</dt><dd>{selectedStudent.grade || '-'}</dd></div>
