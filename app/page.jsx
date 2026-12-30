@@ -2,6 +2,7 @@
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
 import UpcomingEnrollment from './components/UpcomingEnrollment';
+import StudentCardPicker from './components/StudentCardPicker';
 import { PlannerInbox, PlannerWorkspace } from './components/PlannerCare';
 import PortalLoginButton from './components/PortalLoginButton';
 
@@ -12390,6 +12391,7 @@ function StudentEditorModal({ editor, setEditor, seatsForDisplay, students, save
         <div className="student-editor-grid">
           <section className="student-editor-card basic-editor-card">
             <h3>학생 기본정보</h3>
+            {!editor.id && <StudentCardPicker editor={editor} setEditor={setEditor} students={students} />}
             <div className="field">
               <label>학생명</label>
               <input value={editor.name} onChange={(e) => setEditor({ ...editor, name: e.target.value })} placeholder="예: 김민준" />
