@@ -1,6 +1,7 @@
 'use client';
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
+import { getCohortStartSeatWarnings } from '../lib/cohorts';
 import UpcomingEnrollment from './components/UpcomingEnrollment';
 import StudentCardPicker from './components/StudentCardPicker';
 import { PlannerInbox, PlannerWorkspace } from './components/PlannerCare';
@@ -6432,7 +6433,7 @@ export default function Page() {
         {isActiveTabAllowed && activeTab === 'dashboard' ? (
           <>
             <AlertCenter alerts={scheduleAlerts} nowTick={nowTick} onConfirm={confirmScheduleAlert} onNotifyParent={notifyParent} onParentConfirmed={(alert) => dismissFocusAlert(alert, '학부모 확인 완료')} getParentAlertSentInfo={getParentAlertSentInfo} />
-            <DashboardTab summary={summary} view={view} seatsForDisplay={seatsForDisplay} sessionBySeat={sessionBySeat} selectedSeatNo={selectedSeatNo} selectSeat={selectSeat} students={students} nowTick={nowTick} apiFetch={apiFetch} loadDashboard={loadDashboard} setMessage={setMessage} currentUser={currentUser} scheduleAlerts={scheduleAlerts} onDismissFocusAlert={dismissFocusAlert} dismissedAlertMemos={dismissedAlertMemos} mentoringTodayAssignments={mentoringTodayAssignments} mentoringPolicy={mentoringPolicy} checksBySession={checksBySession} defaultSchedule={defaultSchedule} todaySchedules={todaySchedules} todayScheduleBreaks={todayScheduleBreaks} sessions={sessions} onGoSchedule={goToScheduleFromSeat} onGoStudentCare={goToStudentCareFromSeat} onGoStudentInfo={goToStudentInfoFromSeat} cohortScopeId={cohortScopeId} cohortScopeName={cohortScopeInfo?.name || ''} cohortScopeStudentIds={cohortScopeStudentIds} />
+            <DashboardTab summary={summary} view={view} seatsForDisplay={seatsForDisplay} sessionBySeat={sessionBySeat} selectedSeatNo={selectedSeatNo} selectSeat={selectSeat} students={students} nowTick={nowTick} apiFetch={apiFetch} loadDashboard={loadDashboard} setMessage={setMessage} currentUser={currentUser} scheduleAlerts={scheduleAlerts} onDismissFocusAlert={dismissFocusAlert} dismissedAlertMemos={dismissedAlertMemos} mentoringTodayAssignments={mentoringTodayAssignments} mentoringPolicy={mentoringPolicy} checksBySession={checksBySession} defaultSchedule={defaultSchedule} todaySchedules={todaySchedules} todayScheduleBreaks={todayScheduleBreaks} sessions={sessions} onGoSchedule={goToScheduleFromSeat} onGoStudentCare={goToStudentCareFromSeat} onGoStudentInfo={goToStudentInfoFromSeat} cohortScopeInfo={cohortScopeInfo} cohortScopeIds={cohortScopeIds} />
           </>
         ) : null}
 
@@ -8167,7 +8168,7 @@ function buildKioskHoldHistoryGroups(history = []) {
   }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
-function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedSeatNo, selectSeat, students, nowTick, apiFetch, loadDashboard, setMessage, currentUser, scheduleAlerts = [], onDismissFocusAlert, dismissedAlertMemos = {}, mentoringTodayAssignments = [], checksBySession = {}, defaultSchedule = DEFAULT_SCHEDULE_SETTINGS, todaySchedules = [], todayScheduleBreaks = [], sessions = [], onGoSchedule, onGoStudentCare, onGoStudentInfo, mentoringPolicy = FALLBACK_MENTORING_POLICY, cohortScopeId = '', cohortScopeName = '', cohortScopeStudentIds = null }) {
+function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedSeatNo, selectSeat, students, nowTick, apiFetch, loadDashboard, setMessage, currentUser, scheduleAlerts = [], onDismissFocusAlert, dismissedAlertMemos = {}, mentoringTodayAssignments = [], checksBySession = {}, defaultSchedule = DEFAULT_SCHEDULE_SETTINGS, todaySchedules = [], todayScheduleBreaks = [], sessions = [], onGoSchedule, onGoStudentCare, onGoStudentInfo, mentoringPolicy = FALLBACK_MENTORING_POLICY, cohortScopeInfo = null, cohortScopeIds = null }) {
   const [seatFilter, setSeatFilter] = useState('all');
   const [seatSearch, setSeatSearch] = useState('');
   const [quickMode, setQuickMode] = useState(false);
@@ -8525,16 +8526,9 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
 
   const seatRows = (seatsForDisplay || []).map(getSeatDisplay).sort((a, b) => Number(a.seat.seat_no) - Number(b.seat.seat_no));
 
-  // v41-187: 지금 보고 있는 기수 명단에 없는데 좌석에 남아 있는 학생.
-  // 좌석 배정은 기수와 별개인 '현재 상태'라서, 기수를 바꿔도 자동으로 비워지지 않습니다.
-  const outsideCohortSeats = useMemo(() => {
-    if (!cohortScopeId || !Array.isArray(cohortScopeStudentIds)) return [];
-    const allowed = new Set(cohortScopeStudentIds.map(String));
-    return seatRows
-      .filter((row) => row.student && !allowed.has(String(row.student.id)))
-      .map((row) => ({ seatNo: Number(row.seat.seat_no), name: row.student.name || '학생' }))
-      .sort((a, b) => a.seatNo - b.seatNo);
-  }, [seatRows, cohortScopeId, cohortScopeStudentIds]);
+  const outsideCohortSeats = getCohortStartSeatWarnings(
+    cohortScopeInfo, cohortScopeIds, seatRows, getKstDateString(nowTick)
+  );
 
   const statusCounts = seatRows.reduce((acc, row) => {
     acc[row.status] = (acc[row.status] || 0) + 1;
@@ -9231,7 +9225,7 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
             기수가 바뀌었는데 좌석을 옮기지 않으면 지난 기수 학생이 그대로 남습니다. */}
         {outsideCohortSeats.length ? (
           <div className="seat-cohort-warning">
-            <strong>{cohortScopeName || '선택한 기수'} 명단에 없는 학생이 좌석에 배정되어 있습니다 ({outsideCohortSeats.length}명)</strong>
+            <strong>{cohortScopeInfo?.name || '선택한 기수'} 명단에 없는 학생이 좌석에 배정되어 있습니다 ({outsideCohortSeats.length}명)</strong>
             <span>{outsideCohortSeats.map((item) => `${item.seatNo}번 ${item.name}`).join(' · ')}</span>
             <span>설정 · 기수 관리에서 이 기수 좌석 배치를 만든 뒤 [실제 좌석에 반영]을 누르면 정리됩니다.</span>
           </div>
