@@ -1,0 +1,59 @@
+.box {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #cddcf9;
+  border-radius: 12px;
+  background: #f3f7ff;
+  color: #244782;
+  font-size: 13px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.row, .search, .box .trigger, .matches .match {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row { justify-content: space-between; }
+.box .trigger, .box .link {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: #2454a9;
+  font-weight: 700;
+  min-height: 28px;
+  padding: 0;
+}
+.box .trigger { flex: 1; font-size: 14px; text-align: left; }
+.trigger span, .box .link {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.box a, .box .link:hover, .box .trigger:hover { color: #16408c; text-decoration: underline; }
+.box .search { margin-top: 8px; }
+.box .search input { flex: 1; min-width: 0; background: white; font-size: 13px; padding: 8px; }
+.box .search button { flex: none; padding: 8px 13px; }
+.note, .warning { margin-top: 5px; color: #405775; font-size: 12px; }
+.note:empty { display: none; }
+.warning, .match em { color: #9a4711; font-style: normal; }
+.matches { max-height: 232px; overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
+.matches .match {
+  width: 100%;
+  border: 1px solid #dfe7f4;
+  border-radius: 9px;
+  padding: 9px 10px;
+  margin-top: 6px;
+  background: white;
+  color: #303e55;
+  font-size: 13px;
+  font-weight: 500;
+  justify-content: space-between;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.match strong { margin-right: 5px; color: #182844; font-size: 14px; }
+.match b { flex: none; color: #2357b5; }
+.match small { display: block; font-size: 12px; color: #566582; margin-top: 3px; }
+.matches .match:hover, .matches .match:focus-visible { border-color: #6995e7; background: #fbfcff; }
