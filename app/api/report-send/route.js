@@ -1,3 +1,4 @@
+import { trackedWebhook, observeBlocked, observeHistory } from '../../../lib/historyRecorder.js';
 import { readShareablePlanner } from '../../../lib/plannerVisibility';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isDuplicateReportAttempt, DUPLICATE_REPORT_MESSAGE } from '../../../lib/reportDelivery';
@@ -557,6 +558,7 @@ export async function POST(request) {
     if (reportError) throw reportError;
 
     if (!report?.report_text) {
+      if (action === 'send') observeBlocked(supabase, request, {studentId:session?.student_id, reportType:'daily', reportDate:session?.session_date}, '리포트 미생성');
       return Response.json({
         error: '먼저 데일리 리포트를 생성하세요.',
         code: 'REPORT_NOT_READY',
@@ -656,6 +658,7 @@ export async function POST(request) {
     sendPayload.templateValidation = templateValidation;
 
     if (['prepare', 'send'].includes(action) && !shareLink.url) {
+      if (action === 'send') observeBlocked(supabase, request, sendPayload, '공유 링크 없음');
       await writeUserActionLog(supabase, request, {
         actionType: 'daily_report.failed',
         targetType: 'daily_report',
@@ -681,6 +684,7 @@ export async function POST(request) {
     }
 
     if (['prepare', 'send'].includes(action) && !templateValidation.ok) {
+      if (action === 'send') observeBlocked(supabase, request, sendPayload, '알림톡 변수 누락');
       await writeUserActionLog(supabase, request, {
         actionType: 'daily_report.failed',
         targetType: 'daily_report',
@@ -731,6 +735,7 @@ export async function POST(request) {
     }
 
     if (!recipients.length) {
+      if (action === 'send') observeBlocked(supabase, request, sendPayload, '수신 연락처 없음');
       const saved = await safeUpdateReport(
         supabase,
         report.id,
@@ -870,6 +875,10 @@ export async function POST(request) {
         created_by: actorName,
       });
 
+      // A staff confirmation is not provider evidence of delivery or recipients.
+      observeHistory(supabase, {studentId:student.id, reportType:'daily', reportDate:session.session_date,
+        metadata:{sourceType:'manual_copy'}}, {provider:'manual_kakao_copy'}, request);
+
       await writeUserActionLog(supabase, request, {
         actionType: 'daily_report.manual_sent',
         targetType: 'daily_report',
@@ -898,7 +907,7 @@ export async function POST(request) {
     }
 
     if (action === 'send') {
-      const providerResult = await callWebhook(sendPayload);
+      const providerResult = await trackedWebhook(supabase, request, sendPayload, callWebhook);
       if (isDuplicateReportAttempt(providerResult)) {
         await writeUserActionLog(supabase, request, {
           actionType: 'daily_report.duplicate', targetType: 'daily_report', targetId: report.id, targetName: student.name,

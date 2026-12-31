@@ -83,6 +83,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
     let usedTemplate = 'event';
     if (isPenaltyEventTemplateConfigured()) {
       result = await sendPointNotification({
+        request,
         kind: 'penalty_event',
         recipientMode,
         supabase,
@@ -95,6 +96,7 @@ async function maybeSendPenaltyEventNotice(supabase, request, { point, studentId
       usedTemplate = 'cumulative';
       const state = resolvePenaltyStages(rows || [], [], { rewardRows: [], penaltyAlertThreshold: rules.penaltyAlertThreshold });
       result = await sendPointNotification({
+        request,
         kind: 'penalty',
         manual: true,
         recipientMode,

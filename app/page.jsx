@@ -1,5 +1,7 @@
 'use client';
 
+import MessageHistory from './components/MessageHistory';
+
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
 import { getCohortStartSeatWarnings } from '../lib/cohorts';
 import UpcomingEnrollment from './components/UpcomingEnrollment';
@@ -38,7 +40,7 @@ import { isDuplicateReportAttempt, getReportAttemptStatus, getScheduleOutcome, D
 import { WEEKDAY_LABELS_KO, DEFAULT_WEEKLY_AUTO_SEND_SETTINGS, WEEKLY_AUTO_RECIPIENT_TARGETS } from '../lib/weeklyAutoSend';
 import { APP_VERSION, APP_VERSION_NAME, APP_VERSION_DESCRIPTION, APP_VERSION_SUBTITLE } from '../lib/appVersion';
 import { NOTICE_CATEGORIES, getNoticeCategory, SEAT_NICKNAME_SAMPLE_VARIABLES } from '../lib/noticeTemplates';
-import { NOTICE_AUDIENCES, DEFAULT_NOTICE_AUDIENCE, getNoticeAudience } from '../lib/noticeAudience';
+import { NOTICE_AUDIENCES, DEFAULT_NOTICE_AUDIENCE, getNoticeAudience, getNoticeAudienceLabel } from '../lib/noticeAudience';
 import { buildConfirmDetail, summarizeConfirmDetail } from '../lib/scheduleConfirmView';
 import { MENTORING_DAY_OPTIONS, FALLBACK_MENTORING_POLICY, normalizeMentoringPolicy, getSelectableMentoringDays, formatMentoringDays } from '../lib/mentoringPolicy';
 import { FALLBACK_DEFAULT_SCHEDULE_SETTINGS, normalizeDefaultScheduleSettings, normalizeDefaultScheduleConfig, resolveScheduleForDate, normalizeHolidayList, getDayTypeForDate, DEFAULT_SCHEDULE_DAY_TYPES, DEFAULT_SCHEDULE_DAY_TYPE_LABELS, timeToMinutes24, minutesToTime24, isFiveMinuteTime24 } from '../lib/defaultSchedule';
@@ -163,7 +165,7 @@ const TABS = [
   ['mentoring', '멘토링 시간표'],
   ['attention', '관리주의 이력'],
   ['blockedStudents', '등록불가 학생'],
-  ['notices', '공지사항 발송'],
+  ['notices', '알림톡 발송 및 이력'],
   ['settings', '설정'],
 ];
 
@@ -180,7 +182,7 @@ const USER_PERMISSION_TABS = [
   ['mentoring', '멘토링 시간표'],
   ['attention', '관리주의 이력'],
   ['blockedStudents', '등록불가 학생'],
-  ['notices', '공지사항 발송'],
+  ['notices', '알림톡 발송 및 이력'],
 ];
 
 const USER_ROLE_LABELS = {
@@ -6683,7 +6685,9 @@ export default function Page() {
 
         {/* v41-272: 공지사항 발송을 설정에서 독립 메뉴로 뺐습니다. 모든 사용자에게 기본으로 보입니다. */}
         {isActiveTabAllowed && activeTab === 'notices' ? (
-          <NoticeBroadcastTab apiFetch={apiFetch} setMessage={setMessage} students={scopedStudents} cohortScopeName={cohortScopeInfo?.name || ''} />
+          <MessageHistory students={scopedStudents} cohort={cohortScopeInfo} apiFetch={apiFetch}>
+            <NoticeBroadcastTab apiFetch={apiFetch} setMessage={setMessage} students={scopedStudents} cohortScopeName={cohortScopeInfo?.name || ''} />
+          </MessageHistory>
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'settings' ? (
@@ -22205,19 +22209,20 @@ function NoticeBroadcastTab({ apiFetch, setMessage, students = [], cohortScopeNa
         </div>
       </div>
       <p>공지를 작성하면 카카오 알림톡으로 발송합니다. 받는 사람은 <b>학부모 · 학생 · 둘 다</b> 중에서 고를 수 있습니다. 학부모는 <b>활성 학생의 수신 동의 보호자</b>, 학생은 <b>학생 본인 연락처</b> 기준이며, 테스트 수신번호 모드·Allowlist 설정이 그대로 적용됩니다.</p>
-      <div className="call note" style={{ marginTop: 4 }}>
-        <b>준비물</b>
+      <details>
+        <summary>발송 전 확인할 템플릿 설정과 검수 기준</summary>
         <p>목적별로 카카오 알림톡 템플릿을 등록하고, 카테고리별 환경변수(<span className="path">SOLAPI_TEMPLATE_ID_NOTICE_*</span>)에 승인된 템플릿 ID를 설정해야 실제 발송됩니다. 아래에서 <b>공지 유형(카테고리)</b>을 먼저 고르면 그 유형에 맞는 입력 항목과 등록용 템플릿 예시가 나타납니다.</p>
         <p style={{ marginTop: 6 }}>⚠️ 심사 주의: "공지/안내/운영 안내"처럼 <b>포괄적인 말머리는 반려</b>됩니다(어뷰징 우려). <b>구체적 말머리 + 고정 본문</b>으로 등록하고, 링크형은 매번 달라지는 상세 내용을 <b>링크(웹페이지)</b>에 담으세요. 광고성 메시지는 알림톡이 아닌 '브랜드메시지'로 보내세요.</p>
-      </div>
+      </details>
 
-      <h4>1) 공지 유형 선택</h4>
+      <h4>01　공지 유형과 미리보기</h4>
       <div className="notice-category-tabs" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '4px 0 10px' }}>
         {NOTICE_CATEGORIES.map((c) => (
           <button
             key={c.key}
             type="button"
             className={form.category === c.key ? 'primary' : 'secondary'}
+            aria-pressed={form.category === c.key}
             onClick={() => selectCategory(c.key)}
           >{c.label}</button>
         ))}
@@ -22244,7 +22249,7 @@ function NoticeBroadcastTab({ apiFetch, setMessage, students = [], cohortScopeNa
         </details>
       </div>
 
-      <h4>2) 공지 작성</h4>
+      <h4>02　공지 작성</h4>
       <div className="field">
         <label>공지 제목 <span className="hint" style={{ fontWeight: 400 }}>(내부 관리·링크 페이지 제목용)</span></label>
         <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder={isPerStudent ? '예: 3기 좌석·닉네임 안내' : isFields ? '예: 8월 운영시간 변동' : '예: 2026 썸머스쿨 운영규정 안내'} maxLength={60} />
@@ -22320,7 +22325,8 @@ function NoticeBroadcastTab({ apiFetch, setMessage, students = [], cohortScopeNa
         </div>
       ) : null}
 
-      <h4>3) 발송 대상 · 발송</h4>
+      <h4>03　발송 대상 확인 · 발송</h4>
+      <p><b>{cohortScopeName || '전체 보기'}</b> · {targetMode === 'selected' ? `선택한 학생 ${targetStudentIds.length}명` : '기수 명단'} · {getNoticeAudienceLabel(audience)}에게 발송 준비</p>
       {/* v41-274: 기수 전체 / 특정 학생만 */}
       <div className="notice-target-row">
         <div className="seg" role="group" aria-label="발송 범위">

@@ -436,6 +436,7 @@ export async function POST(request) {
       }
 
       const notification = await sendPointNotification({
+        request,
         kind: 'penalty',
         manual: true,
         supabase,
@@ -533,6 +534,7 @@ export async function POST(request) {
       let notification = null;
       if (action === 'penalty_done' && body.notify !== false) {
         notification = await sendPointNotification({
+          request,
           kind: 'penalty',
           supabase,
           studentId,
@@ -642,6 +644,7 @@ export async function POST(request) {
     let notification = null;
     if (action === 'grant' && body.notify !== false) {
       notification = await sendPointNotification({
+        request,
         kind: 'reward',
         supabase,
         studentId,
