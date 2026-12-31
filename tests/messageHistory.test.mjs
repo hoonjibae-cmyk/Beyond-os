@@ -100,14 +100,59 @@ test('bounded GET-only list lookup, provider map and pagination; no redirects, n
     const u=new URL(url); calls.push(u);
     assert.equal(init.method,'GET'); assert.equal(init.redirect,'error'); assert.equal(init.body,undefined);
     assert.equal(u.origin+u.pathname,'https://api.solapi.com/messages/v4/list');
-    assert.deepEqual(JSON.parse(u.searchParams.get('messageIds')),[messageId]);
+    assert.deepEqual(u.searchParams.getAll('messageIds'),[messageId,'M_TEST_002']);
     return Response.json({messageList:calls.length===1?{}:{[messageId]:sent},nextKey:calls.length===1?'next':null});
   };
   const keys={apiKey:'fake',apiSecret:'fake'};
-  assert.deepEqual(await getList({messageIds:[messageId]},keys,stub),[sent]);
+  assert.deepEqual(await getList({messageIds:[messageId,'M_TEST_002']},keys,stub),[sent]);
   assert.equal(calls[1].searchParams.get('startKey'),'next');
   await assert.rejects(getList({},keys,stub)); assert.equal(calls.length,2);
   assert.equal(messagesOf({messageList:{[messageId]:{statusCode:'4000'}}})[0].messageId,messageId);
+});
+test('a 200 with an empty ID list falls back to the original group, verifies both IDs, and stores one result',async()=>{
+  const row = {...fresh(),source:'legacy',next_check_at:new Date(now-1).toISOString()};
+  const db = memory({message_history:[row]});
+  const queries=[];
+  const stats = await syncHistory(db, async query=>{
+    queries.push(query);
+    if (!query.groupId) return [];
+    return [sent,{...sent,groupId:'G_OTHER',text:'다른 그룹'},{...sent,messageId:'M_DIFFERENT',text:'다른 메시지'}];
+  },now);
+  assert.deepEqual(queries,[{messageIds:[messageId]},{groupId}]);
+  assert.equal(row.state,'success');assert.equal(row.provider_code,'4000');
+  assert.equal(row.body_source,'solapi');assert.match(row.body,/안내/);
+  assert.equal(row.check_count,1);assert.equal(stats.updated,1);assert.equal(row.next_check_at,null);
+});
+test('mixed batch keeps its valid result and never binds an unrelated message in the same group',async()=>{
+  const first = {...fresh(),source:'legacy',next_check_at:new Date(now-1).toISOString()};
+  const missing = {...first,id:randomUUID(),message_id:null,lookup_ids:['M_MISSING'],group_id:'G_SECOND',state:'unknown'};
+  const db = memory({message_history:[first,missing]});
+  const queries=[];
+  await syncHistory(db, async query=>{
+    queries.push(query);
+    if (!query.groupId) return [sent];
+    return [{...sent,groupId:'G_SECOND',messageId:'M_DIFFERENT',text:'다른 메시지'}];
+  },now);
+  assert.deepEqual(queries,[{messageIds:[messageId,'M_MISSING']},{groupId:'G_SECOND'}]);
+  assert.equal(first.state,'success');assert.equal(missing.body,null);assert.equal(missing.state,'unknown');
+  assert.equal(missing.message_id,null);assert.ok(missing.next_check_at);
+});
+test('multiple recipients with the same group use one group lookup and are matched by original destination',async()=>{
+  const base = {...fresh(),message_id:null,lookup_ids:[messageId,'M_SECOND'],unique_group:false,next_check_at:new Date(now-1).toISOString()};
+  const target = {...base,id:randomUUID()};
+  const recipient = fresh({...payload,recipients:[{phone:second}]});
+  target.destination_digest=recipient.destination_digest;
+  target.attempt_key=recipient.attempt_key;
+  const db=memory({message_history:[base,target]});
+  let requests=0;
+  await syncHistory(db,async query=>{
+    requests++;
+    if (!query.groupId) return [];
+    return [{...sent,to:second,messageId:'M_SECOND',text:'두번째'},sent];
+  },now);
+  assert.equal(requests,2);assert.equal(base.message_id,messageId);
+  assert.equal(target.message_id,'M_SECOND');assert.equal(target.body,'두번째');
+  assert.equal(base.check_count,1);assert.equal(target.check_count,1);
 });
 test('ambiguous membership is quarantined; no fallback to the latest cohort or another student',async()=>{
   const roster=[member,{...member,cohort_id:other}];
