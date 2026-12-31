@@ -19,7 +19,7 @@ const student = {
 
 async function harness({ studentOverride = {}, templateConfigured = true, rules = {} } = {}) {
   const tables = { students: [{ ...structuredClone(student), ...studentOverride }], student_points: [], attendance_notification_logs: [] };
-  const payloads = [];
+  const payloads = [], history = [];
   const db = { from(table) {
     const filters = [];
     let insert;
@@ -44,6 +44,10 @@ async function harness({ studentOverride = {}, templateConfigured = true, rules 
   } };
   const context = vm.createContext({ Response, Request, URL, console, process: { env: {} }, fetch() { throw new Error('Network forbidden in regression tests'); } });
   const mocks = {
+    'lib/historyRecorder.js': {
+      observeHistory(db, payload, result) { history.push({payload, result}); }, observeBlocked() {}, historyContext: () => ({}),
+      trackedWebhook: (db, request, payload, dispatch) => dispatch(payload),
+    },
     'lib/supabaseAdmin.js': { getSupabaseAdmin: () => db },
     'lib/auth.js': { getAuthorizedUser: () => ({ displayName: '가상 관리자' }), isAuthorized: () => true, unauthorizedResponse: () => Response.json({}, { status: 401 }), requireTabPermission: () => null },
     'lib/actionLog.js': { writeUserActionLog: async () => {} },
@@ -74,7 +78,7 @@ async function harness({ studentOverride = {}, templateConfigured = true, rules 
     return module;
   }
   async function api(file) { const module = await load(file); if (module.status !== 'evaluated') await module.evaluate(); return module.namespace; }
-  return { db, tables, payloads, api, async create(reason, extra = {}) {
+  return { db, tables, history, payloads, api, async create(reason, extra = {}) {
     const route = await api('app/api/student-points/route.js');
     const response = await route.POST(new Request('http://localhost/api/student-points', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -94,6 +98,9 @@ for (const templateConfigured of [true, false]) {
     assert.equal(result.notice.recipientCount, 1);
     assert.match(result.message, /학생 본인 1명/);
     assert.equal(app.payloads.length, 1);
+    assert.equal(app.history.length, 1);
+    assert.ok(app.history[0].payload.studentId);
+    assert.deepEqual(Array.from(app.history[0].payload.recipientPhones), ['01000000001']);
     assert.equal(app.payloads[0].reportType, templateConfigured ? 'point_penalty_event' : 'point_penalty');
     assert.deepEqual(app.payloads[0].recipientPhones, ['01000000001']);
     assert.equal(app.payloads[0].recipients[0].relationship, '학생 본인');

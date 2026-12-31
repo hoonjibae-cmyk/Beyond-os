@@ -1,3 +1,4 @@
+import { trackedWebhook, observeBlocked } from '../../../lib/historyRecorder.js';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { getAuthorizedUser, isAuthorized, unauthorizedResponse } from '../../../lib/auth';
 
@@ -204,6 +205,7 @@ export async function POST(request) {
     }
 
     if (!recipients.length) {
+      observeBlocked(supabase, request, {reportType:'parent_confirmation', studentId:body.studentId}, '수신 연락처 없음');
       const { data: failedLog } = await supabase
         .from('parent_notification_logs')
         .update({ send_status: 'failed', sent_channel: 'recipient_missing' })
@@ -244,7 +246,7 @@ export async function POST(request) {
       },
     };
 
-    const { response, body: sendResult } = await callKakaoSendWebhook(request, payload);
+    const { response, body: sendResult } = await trackedWebhook(supabase, request, payload, data => callKakaoSendWebhook(request, data));
     const sendStatus = sendResult?.status === 'failed' || response.ok === false ? 'failed' : sendResult?.status || 'received';
     const { data: updatedLog } = await supabase
       .from('parent_notification_logs')

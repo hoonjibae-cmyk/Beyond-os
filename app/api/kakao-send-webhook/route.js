@@ -1,3 +1,4 @@
+import { observeHistory } from '../../../lib/historyRecorder.js';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { writeUserActionLog } from '../../../lib/actionLog';
 import { getSolapiAdapterStatus, sendSolapiAlimtalk } from '../../../lib/solapiAdapter';
@@ -591,6 +592,7 @@ export async function POST(request) {
 
     const existing = await findExistingRequest(supabase, idempotencyKey);
     if (existing && !isTest && shouldBlockDuplicateRequest(existing)) {
+      observeHistory(supabase, payload, { duplicate:true, requestId:existing.id }, request, true);
       await writeUserActionLog(supabase, request, {
         actionType: 'kakao_webhook.duplicate',
         targetType: 'kakao_webhook',
@@ -614,6 +616,7 @@ export async function POST(request) {
         status: 'received',
         provider: 'vercel-sample-webhook',
         duplicate: true,
+        historyObserved: true,
         message: '동일 idempotencyKey 요청이 이미 실제 제공자에 접수되어 중복 발송하지 않았습니다.',
         requestId: existing.id,
         idempotencyKey,
@@ -685,6 +688,7 @@ export async function POST(request) {
     });
 
     const providerResult = await callProvider({ ...payload, idempotencyKey }, reportSendSettings);
+    observeHistory(supabase, payload, providerResult, request, true);
     const finalRecipientPolicy = providerResult.recipientPolicy || providerResult.response?.recipientPolicy || providerResult.policy || null;
     const recipientDelivery = buildRecipientDeliverySnapshot(payload, providerResult, finalRecipientPolicy);
     providerResult.recipientResults = recipientDelivery.rows;
@@ -749,6 +753,7 @@ export async function POST(request) {
 
     return Response.json({
       ...providerResult,
+      historyObserved: true,
       idempotencyKey,
       recipientPolicy: finalRecipientPolicy,
       recipientResults: providerResult.recipientResults || [],

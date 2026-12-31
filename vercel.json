@@ -5,6 +5,10 @@
   ],
   "crons": [
     {
+      "path": "/api/cron/message-history",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/auto-checkout",
       "schedule": "0 15-22 * * *"
     },

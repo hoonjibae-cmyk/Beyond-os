@@ -1,3 +1,4 @@
+import { trackedWebhook, observeBlocked } from '../../../lib/historyRecorder.js';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isDuplicateReportAttempt, DUPLICATE_REPORT_MESSAGE } from '../../../lib/reportDelivery';
 import { isStudentInactiveForWeek, WEEKLY_NO_ACTIVITY_CODE, WEEKLY_NO_ACTIVITY_MESSAGE } from '../../../lib/weeklyActivity';
@@ -299,6 +300,7 @@ export async function POST(request) {
     if (reportError) throw reportError;
 
     if (!report?.report_text) {
+      if (action === 'send') observeBlocked(supabase, request, {studentId:report?.student_id, reportType:'weekly', endDate:report?.end_date}, '리포트 미생성');
       return Response.json({ error: '먼저 위클리 리포트를 저장하세요.' }, { status: 400 });
     }
 
@@ -377,6 +379,7 @@ export async function POST(request) {
     };
 
     if (!recipientPhone) {
+      if (action === 'send') observeBlocked(supabase, request, {studentId:report.student_id, reportType:'weekly', endDate:report.end_date}, '수신 연락처 없음');
       const update = await safeUpdateWeeklyReport(
         supabase,
         report.id,
@@ -453,6 +456,7 @@ export async function POST(request) {
     sendPayload.templateValidation = templateValidation;
 
     if (!shareLink.url) {
+      if (action === 'send') observeBlocked(supabase, request, sendPayload, '공유 링크 없음');
       await writeUserActionLog(supabase, request, {
         actionType: 'weekly_report.failed',
         targetType: 'weekly_report',
@@ -477,6 +481,7 @@ export async function POST(request) {
     }
 
     if (!templateValidation.ok) {
+      if (action === 'send') observeBlocked(supabase, request, sendPayload, '알림톡 변수 누락');
       await writeUserActionLog(supabase, request, {
         actionType: 'weekly_report.failed',
         targetType: 'weekly_report',
@@ -525,7 +530,7 @@ export async function POST(request) {
       });
     }
 
-    const result = await callWebhook(sendPayload);
+    const result = await trackedWebhook(supabase, request, sendPayload, callWebhook);
     if (isDuplicateReportAttempt(result)) {
       await writeUserActionLog(supabase, request, {
         actionType: 'weekly_report.duplicate', targetType: 'weekly_report', targetId: report.id, targetName: student?.name,

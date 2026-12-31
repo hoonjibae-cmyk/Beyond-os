@@ -1,3 +1,4 @@
+import { trackedWebhook, observeBlocked } from '../../../lib/historyRecorder.js';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { getCohortIdFromRequest, resolveScopeCohort, loadCohortStudentIds } from '../../../lib/cohortScope';
 import { requireTabPermission } from '../../../lib/auth';
@@ -54,7 +55,7 @@ async function collectRecipients(supabase, studentIds = null, audience = 'parent
   const { data: students, error } = await query;
   if (error) throw error;
 
-  const seen = new Set();
+  const seen = new Map();
   const recipients = [];
 
   if (wantParent) {
@@ -64,9 +65,15 @@ async function collectRecipients(supabase, studentIds = null, audience = 'parent
         if (g.is_active === false) continue;
         if (g.receive_daily_report === false) continue;
         const phone = normalizePhone(g.phone);
-        if (!phone || seen.has(phone)) continue;
-        seen.add(phone);
-        recipients.push({ name: g.guardian_name || `${student.name || '학생'} 보호자`, phone, role: 'parent' });
+        if (!phone) continue;
+        const existing = seen.get(phone);
+        if (existing) {
+          if (existing.role === 'parent') existing.historyStudentIds.push(student.id);
+          continue;
+        }
+        const recipient = { name: g.guardian_name || `${student.name || '학생'} 보호자`, phone, role: 'parent', historyStudentIds:[student.id] };
+        seen.set(phone, recipient);
+        recipients.push(recipient);
       }
     }
   }
@@ -74,9 +81,15 @@ async function collectRecipients(supabase, studentIds = null, audience = 'parent
   if (wantStudent) {
     for (const student of students || []) {
       const phone = normalizePhone(student.student_phone);
-      if (!phone || seen.has(phone)) continue;
-      seen.add(phone);
-      recipients.push({ name: student.name || '학생', phone, role: 'student' });
+      if (!phone) continue;
+      const existing = seen.get(phone);
+      if (existing) {
+        if (existing.role === 'student') existing.historyStudentIds.push(student.id);
+        continue;
+      }
+      const recipient = { name: student.name || '학생', phone, role: 'student', historyStudentIds:[student.id] };
+      seen.set(phone, recipient);
+      recipients.push(recipient);
     }
   }
 
@@ -297,6 +310,7 @@ export async function POST(request) {
     }
 
     if (!recipients.length) {
+      if (actualSend && !testMode && cohortStudentIds?.length) observeBlocked(supabase, request, {reportType:'notice', recipients:[{historyStudentIds:cohortStudentIds}], cohortId:cohort?.id, noticeTitle:notice.title}, '수신 연락처 없음');
       const who = audience === 'student'
         ? '학생 본인 연락처가 없습니다. (학생 정보의 학생 연락처를 확인하세요)'
         : '수신 동의된 보호자 연락처가 없습니다. (활성 학생 · 데일리 리포트 수신 ON 기준)';
@@ -307,6 +321,7 @@ export async function POST(request) {
       }, { status: 400 });
     }
     if (!contentReady) {
+      if (actualSend && !testMode) observeBlocked(supabase, request, {reportType:'notice', recipients, cohortId:cohort?.id, noticeTitle:notice.title}, '공지 발송 항목 누락');
       return Response.json({
         error: isPerStudent
           ? '보낼 수 있는 학생이 없습니다. 좌석번호·닉네임과 보호자 연락처를 확인하세요.'
@@ -347,7 +362,7 @@ export async function POST(request) {
       idempotencyKey: `notice:${notice.id}:${cohort?.id || 'all'}:${isSelectedMode ? `sel-${selectedStudentIds.slice().sort().join('.')}` : 'roster'}:${audience}:${actualSend ? 'live' : 'test'}:${recipients.length}`,
     };
 
-    const result = await callWebhook(payload);
+    const result = await trackedWebhook(supabase, request, payload, callWebhook);
 
     // 실제 발송이 접수되면 공지 상태 갱신 (발송 대상 스냅샷 포함 — 번호는 마스킹 저장)
     if (actualSend && result.ok) {

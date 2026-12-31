@@ -59,6 +59,10 @@ async function runtime(db, webhook = { ok: true, status: 'received', duplicate: 
     fetch: async (url, options) => { requests.push(JSON.parse(options.body)); return Response.json(webhook); },
   });
   const mocks = {
+    'lib/historyRecorder.js': {
+      observeHistory() {}, observeBlocked() {}, historyContext: () => ({}),
+      trackedWebhook: (db, request, payload, dispatch) => dispatch(payload),
+    },
     'lib/supabaseAdmin.js': { getSupabaseAdmin: () => db },
     'lib/auth.js': { isAuthorized: () => true, getAuthorizedUser: () => ({ displayName: '가상 관리자' }), requireTabPermission: () => null, unauthorizedResponse: () => Response.json({}, { status: 401 }) },
     'lib/actionLog.js': { writeUserActionLog: async (_db, _req, log) => logs.push(log), cleanupOldUserActionLogs: async () => {} },

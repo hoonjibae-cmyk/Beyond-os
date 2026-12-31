@@ -1,3 +1,4 @@
+import { trackedWebhook, observeBlocked } from '../../../lib/historyRecorder.js';
 // Beyond OS v41-203 — 학부모 시간표 확인 링크를 카카오 알림톡으로 발송
 //
 // 학생 시간표 화면에서 [학부모 확인 링크 만들기]로 만들어 둔 링크(/s/{token})를
@@ -184,11 +185,13 @@ export async function POST(request) {
       }
       const link = base ? `${base}/s/${row.token}` : '';
       if (!link) {
+        if (action !== 'preview') observeBlocked(supabase, request, {reportType:SCHEDULE_CONFIRM_REPORT_TYPE, studentId:row.student_id, cohortId:row.cohort_id}, '시간표 확인 링크 없음');
         skipped.push({ id: row.id, studentName, reason: '링크 주소를 만들 수 없음' });
         continue;
       }
       const recipients = guardiansOf(student);
       if (!recipients.length) {
+        if (action !== 'preview') observeBlocked(supabase, request, {reportType:SCHEDULE_CONFIRM_REPORT_TYPE, studentId:row.student_id, cohortId:row.cohort_id}, '수신 연락처 없음');
         skipped.push({ id: row.id, studentName, reason: '보호자 연락처 없음' });
         continue;
       }
@@ -282,7 +285,7 @@ export async function POST(request) {
 
       let result = null;
       try {
-        const { ok, body: sendBody } = await callKakaoSendWebhook(request, payload);
+        const { ok, body: sendBody } = await trackedWebhook(supabase, request, payload, data => callKakaoSendWebhook(request, data));
         const status = sendBody?.status === 'failed' || ok === false ? 'failed' : (sendBody?.status || 'received');
         result = {
           id: target.id,
