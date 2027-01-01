@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { selectInChunks } from '../lib/supabaseChunk.js';
 import { diffMinutes, getKstDateString } from '../lib/date.js';
 import { calculateScheduledPureStudyMinutes } from '../lib/studyTime.js';
-import { resolveStudentCohortRange, sortCohorts, isUsableCohort } from '../lib/cohorts.js';
+import { sortCohorts, isUsableCohort } from '../lib/cohorts.js';
 
 const source = (await readFile(new URL('../app/api/ranking/route.js', import.meta.url), 'utf8'))
   .replace(/^import .*$/gm, '').replace(/^export /gm, '');
@@ -20,12 +20,19 @@ const session = (id, date) => ({
   check_in_at: date + 'T10:00:00+09:00', check_out_at: date + 'T11:00:00+09:00',
 });
 
-function fixture({ students, sessions, events = [], separate = true, authorized = true }) {
+function fixture({ students, sessions, events = [], separate = true, authorized = true, permitted = true, cohorts, roster }) {
   const reads = [], calculations = [];
-  const tables = { students, daily_sessions: sessions, attendance_events: events };
+  const tables = { system_settings: [], students, daily_sessions: sessions, attendance_events: events };
   const db = { from(table) {
     let rows = tables[table], fields;
     return {
+      maybeSingle() { return { data:rows[0] ?? null }; },
+      upsert(row) {
+        assert.equal(table, 'system_settings');
+        const next = rows.filter(s => s.setting_key !== row.setting_key);
+        tables.system_settings = [...next, row];
+        return { error:null };
+      },
       select(cols) { fields = cols.split(', '); reads.push(table); return this; },
       eq(k,v) { rows = rows.filter(r => r[k] === v); return this; },
       gte(k,v) { rows = rows.filter(r => r[k] >= v); return this; },
@@ -38,10 +45,13 @@ function fixture({ students, sessions, events = [], separate = true, authorized 
       },
     };
   }};
-  const get = vm.runInNewContext(source + '\nGET', {
-    URL, Response, selectInChunks, diffMinutes, resolveStudentCohortRange, sortCohorts, isUsableCohort,
+  const routes = vm.runInNewContext(source + '\n({GET,POST})', {
+    URL, Response, selectInChunks, diffMinutes, sortCohorts, isUsableCohort,
     getKstDateString: () => getKstDateString(new Date('2026-12-14T15:01:00Z')),
-    isAuthorized: () => authorized, unauthorizedResponse: () => new Response(null, { status:401 }),
+    requireTabPermission: (_, key) => {
+      assert.equal(key,'ranking');
+      return authorized && permitted ? null : new Response(null, { status:authorized ? 403 : 401 });
+    },
     getSupabaseAdmin: () => db, getDefaultScheduleConfig: async () => ({}),
     resolveScheduleForDate: () => ({ studyWindows: [{ start:'09:00', end:'12:00' }] }),
     calculateScheduledPureStudyMinutes(row, options) {
@@ -49,13 +59,16 @@ function fixture({ students, sessions, events = [], separate = true, authorized 
       return calculateScheduledPureStudyMinutes(row, options);
     },
     loadCohortContext: async () => ({
-      cohorts: [cohort,{ id:'prev',startDate:'2026-10-01',endDate:'2026-12-09' }],
-      rosterByCohort: { A: new Set(['one','two','zero','inactive']) },
+      cohorts: cohorts || [cohort,{ id:'prev',startDate:'2026-10-01',endDate:'2026-12-09' }],
+      rosterByCohort: roster || { prev:new Set(['one','other']), A: new Set(['one','two','zero','inactive']) },
       cohortIdsByStudent: { one: new Set(['prev','A']) },
       settings: { separateAcrossCohorts: separate },
     }),
   });
-  return { reads, calculations, request: query => get({ url:'https://fixture.invalid/api/ranking?' + query }) };
+  return { reads, calculations, tables,
+    request: query => routes.GET({url:'https://fixture.invalid/api/ranking?' + query}),
+    save: (body, scope = body.cohortId) => routes.POST({headers:new Headers({'x-beyond-cohort-id':scope}),json:async () => body}),
+  };
 }
 
 const sample = {
@@ -119,4 +132,75 @@ test('TV refuses unauthorized requests and never falls back to all students on a
     assert.equal((await request('broadcast=1&cohortId=missing')).status,status);
     assert.deepEqual(reads,[]);
   }
+});
+
+test('the chosen mode is shared by the admin and TV for that cohort, without mutating old data', async () => {
+  const { request, save, tables } = fixture({ ...sample });
+  const original = JSON.stringify(tables.daily_sessions);
+  const admin = async (query = 'cohortId=A') => (await request(query)).json();
+  assert.equal((await admin()).cohortPolicy.inherit, true);
+  const choose = mode => save({ cohortId:'A', previousId:'prev', mode });
+  assert.equal((await choose('continue')).status, 200);
+  const next = await admin();
+  assert.equal(next.cohortPolicy.inherit, false);
+  assert.equal(next.start, '2026-10-01');
+  assert.equal(next.ranking.find(s => s.studentId === 'one').totalStudyMinutes, 160);
+  assert.equal(next.ranking.find(s => s.studentId === 'one').continuedFromPreviousCohort, true);
+  assert.equal(next.ranking.find(s => s.studentId === 'two').totalStudyMinutes, 60);
+  assert.equal(next.ranking.some(s => s.studentId === 'other'), false);
+  const month = async () => (await admin('broadcast=1&cohortId=A')).periods.month.ranking[0].totalStudyMinutes;
+  assert.equal(await month(), 160);
+  const custom = await admin('cohortId=A&keepRange=1&start=2026-12-14&end=2026-12-15');
+  assert.equal(custom.ranking[0].totalStudyMinutes, 100);
+  assert.equal(custom.ranking[0].continuedFromPreviousCohort, undefined);
+  assert.equal((await admin('cohortId=prev')).cohortPolicy.inherit, true);
+  assert.equal((await choose('reset')).status, 200);
+  assert.equal((await admin()).start, cohort.startDate);
+  assert.equal(await month(), 100);
+  assert.equal(JSON.stringify(tables.daily_sessions), original);
+  assert.deepEqual(tables.system_settings.map(s => s.setting_key), ['ranking_cohort:A']);
+});
+
+test('only the immediately previous roster intersects, gaps, older cohorts and same names are excluded', async () => {
+  const previous = { id:'prev', startDate:'2026-11-15', endDate:'2026-12-05' };
+  const older = { id:'old', startDate:'2026-10-01', endDate:'2026-10-31' };
+  const students = ['one','two','other'].map(id => ({ ...student(id), name:'동명이인' }));
+  const sessions = students.flatMap(s => ['2026-10-30','2026-11-15','2026-12-05','2026-12-08','2026-12-10','2026-12-31','2027-01-01'].map(d => session(s.id,d)));
+  const { request, save } = fixture({ students, sessions, cohorts:[cohort,previous,older],
+    roster:{ A:new Set(['one','two']), prev:new Set(['one','other']), old:new Set(['one','two']) } });
+  assert.equal((await save({cohortId:'A',mode:'continue',previousId:'prev'})).status, 200);
+  const { ranking } = await (await request('cohortId=A')).json();
+  assert.deepEqual(ranking.map(s => [s.studentId,s.attendanceDays,s.totalStudyMinutes]), [['one',4,240],['two',2,120]]);
+  const { periods } = await (await request('cohortId=A&broadcast=1')).json();
+  assert.deepEqual(periods.month.ranking.map(s => s.attendanceDays), [2,1]);
+});
+
+test('a reset overrides the shared continuity default, and a stale previous cohort does not expose records', async () => {
+  const { request, save, tables } = fixture({ ...sample, separate:false });
+  assert.equal((await save({cohortId:'A',mode:'reset'})).status,200);
+  assert.equal((await (await request('cohortId=A')).json()).ranking[0].totalStudyMinutes,100);
+  tables.system_settings[0].setting_value = { mode:'continue', previousId:'replaced' };
+  const result = await (await request('cohortId=A')).json();
+  assert.equal(result.cohortPolicy.stale,true);
+  assert.equal(result.ranking[0].totalStudyMinutes,100);
+  assert.equal((await request('cohortId=missing')).status,503);
+  assert.equal((await request('cohortId=A&keepRange=1&start=2026-12-24&end=2026-10-01')).status,400);
+});
+
+test('ranking write refuses forbidden accounts, invalid modes and stale scope without a write', async () => {
+  const valid = { mode:'continue', cohortId:'A', previousId:'prev' };
+  for (const [opts,status] of [[{authorized:false},401],[{permitted:false},403]]) {
+    const blocked = fixture({ ...sample,...opts });
+    assert.equal((await blocked.save(valid)).status,status);
+    assert.equal((await blocked.request('cohortId=A')).status,status);
+    assert.deepEqual(blocked.reads,[]);
+  }
+  const { save, tables } = fixture(sample);
+  assert.equal((await save({ ...valid, mode:'erase' })).status,400);
+  assert.equal((await save({ ...valid, cohortId:'' })).status,400);
+  assert.equal((await save({ ...valid, cohortId:'missing' })).status,404);
+  assert.equal((await save({ ...valid, cohortId:'prev' })).status,409);
+  assert.equal((await save({ ...valid, previousId:'wrong' })).status,409);
+  assert.equal((await save(valid,'prev')).status,409);
+  assert.deepEqual(tables.system_settings,[]);
 });

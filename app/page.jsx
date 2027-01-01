@@ -1,6 +1,7 @@
 'use client';
 
 import MessageHistory from './components/MessageHistory';
+import RankingCohortPolicy from './components/RankingCohortPolicy';
 
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
 import { getCohortStartSeatWarnings } from '../lib/cohorts';
@@ -2382,6 +2383,8 @@ export default function Page() {
   const [rankingStart, setRankingStart] = useState(defaultRange.start);
   const [rankingEnd, setRankingEnd] = useState(defaultRange.end);
   // v41-148 / v41-171: 랭킹 집계 기수는 헤더의 [기수 보기]를 따릅니다.
+  const rankingRequestRef = useRef(0);
+  const rankingFullRef = useRef(false);
   const [rankingCohortInfo, setRankingCohortInfo] = useState(null);
   const [cohortOptions, setCohortOptions] = useState([]);
   // v41-168: 기수별 수강 명단(기수 id → 학생 id 배열)과 기본 기수.
@@ -2955,7 +2958,10 @@ export default function Page() {
   // v41-171: 랭킹은 서버에서 기수 기준으로 집계하므로, 기수 보기가 바뀌면 다시 조회합니다.
   useEffect(() => {
     if (!isLoggedIn || activeTab !== 'ranking' || isRankingBroadcast) return;
-    loadRanking(rankingStart, rankingEnd, cohortScopeId);
+    setRanking([]);
+    setRankingCohortInfo(null);
+    loadRanking(rankingStart, rankingEnd, cohortScopeId, rankingFullRef.current);
+    return () => { rankingRequestRef.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn, activeTab, cohortScopeId, isRankingBroadcast]);
 
@@ -5322,17 +5328,33 @@ export default function Page() {
     }
   }
 
-  async function loadRanking(start = rankingStart, end = rankingEnd, cohortId = cohortScopeId) {
+  async function loadRanking(start = rankingStart, end = rankingEnd, cohortId = cohortScopeId, full = false) {
+    const scope = String(cohortId || '');
+    if (scope !== cohortScopeIdRef.current) return;
+    const requestId = ++rankingRequestRef.current;
+    const current = () => requestId === rankingRequestRef.current && scope === cohortScopeIdRef.current;
+    rankingFullRef.current = Boolean(scope && full);
     try {
       setMessage('랭킹 조회 중...');
-      // v41-171: 기수는 명단을 좁히는 데만 쓰고 기간은 화면에서 고른 값을 그대로 씁니다.
       const params = new URLSearchParams({ start, end });
-      if (cohortId) { params.set('cohortId', cohortId); params.set('keepRange', '1'); }
-      const data = await apiFetch(`/api/ranking?${params.toString()}`);
+      if (scope) {
+        params.set('cohortId', scope);
+        if (!full) params.set('keepRange', '1');
+      }
+      const data = await apiFetch(`/api/ranking?${params}`);
+      if (!current()) return;
+      if (String(data.cohort?.id || '') !== scope) throw new Error('기수를 다시 선택해 주세요.');
+      if (scope && full) {
+        setRankingStart(data.start);
+        setRankingEnd(data.end);
+      }
       setRanking(data.ranking || []);
       setRankingCohortInfo(data.cohort ? { ...data.cohort, policy: data.cohortPolicy } : null);
       setMessage(data.warning || '랭킹 조회 완료');
     } catch (error) {
+      if (!current()) return;
+      setRanking([]);
+      setRankingCohortInfo(null);
       setMessage(error.message);
     }
   }
@@ -5580,6 +5602,10 @@ export default function Page() {
 
   function setRankingPreset(type) {
     const today = getKstDateString();
+    if (type === 'cohort' && cohortScopeId) {
+      loadRanking(rankingStart, rankingEnd, cohortScopeId, true);
+      return;
+    }
     if (type === 'today') {
       setRankingStart(today);
       setRankingEnd(today);
@@ -6554,7 +6580,7 @@ export default function Page() {
         {isActiveTabAllowed && activeTab === 'ranking' ? (
           <RankingTab mode={rankingMode} setMode={setRankingMode} reloadRef={broadcastReloadRef}
             ranking={ranking} rankingStart={rankingStart} rankingEnd={rankingEnd} setRankingStart={setRankingStart} setRankingEnd={setRankingEnd} loadRanking={loadRanking} setRankingPreset={setRankingPreset} apiFetch={apiFetch}
-            rankingCohortInfo={isRankingBroadcast ? (cohortScopeInfo && { ...cohortScopeInfo, policy: rankingCohortInfo?.policy }) : rankingCohortInfo}
+            rankingCohortInfo={rankingCohortInfo}
             cohortScopeId={cohortScopeId} />
         ) : null}
 
@@ -11146,11 +11172,12 @@ function CohortSettingsTab({ apiFetch, setMessage, onCohortDataChanged }) {
 
       <div className="cohort-policy-card">
         <div>
-          <strong>두 기수를 모두 수강하는 학생 처리</strong>
+          <strong>연속 수강생 집계 기본값</strong>
           <span>
             {settings.separateAcrossCohorts
-              ? '분리: 새 기수의 순공시간·랭킹·리포트를 0부터 다시 집계합니다. (기수별 경쟁에 적합)'
-              : '연속: 이전 기수부터 누적해서 이어갑니다. 이번 기수부터 등록한 신규 학생은 이번 기수부터 집계합니다.'}
+              ? '기수별로 순공시간을 구분합니다.'
+              : '연속 수강생은 이전 기록을 이어서 집계합니다.'}
+              {' '}랭킹보드에서 기수별로 저장한 집계 방식이 우선합니다.
           </span>
         </div>
         <div className="cohort-policy-actions">
@@ -18323,22 +18350,12 @@ function StudentPointsTab({ students, apiFetch, currentUser, setMessage, cohortS
 
 function RankingTab({ mode, setMode, reloadRef, ranking, rankingStart, rankingEnd, setRankingStart, setRankingEnd, loadRanking, setRankingPreset, apiFetch, rankingCohortInfo = null, cohortScopeId = '' }) {
 
-  // v41-171: 화면 안에 있던 기수 선택칸을 없앴습니다. 헤더의 [기수 보기] 하나만 씁니다.
-  // (같은 화면에 기수 드롭다운이 두 개라 어느 쪽이 적용된 건지 알 수 없었습니다)
-  const cohortPicker = rankingCohortInfo ? (
-    <div className="ranking-cohort-row">
-      <div className="ranking-cohort-note">
-        <strong>{rankingCohortInfo.name}</strong>
-        <span>
-          이 기수 명단만 집계 · 기수 기간 {rankingCohortInfo.startDate} ~ {rankingCohortInfo.endDate} 안에서
-          {' '}아래 조회 기간과 겹치는 날만 셉니다
-          {rankingCohortInfo.policy && rankingCohortInfo.policy.separateAcrossCohorts === false
-            ? ' · 연속 수강생은 이전 기수부터 누적'
-            : ''}
-          {' '}· 기수는 화면 위 [기수 보기]에서 바꿉니다
-        </span>
-      </div>
-    </div>
+  const info = rankingCohortInfo?.id === cohortScopeId ? rankingCohortInfo : null;
+  const cohortPicker = !cohortScopeId ? (
+    <p className="hint">화면 상단의 [기수 보기]에서 기수를 선택하면 이전 기록을 이어서 볼지 정할 수 있습니다.</p>
+  ) : info?.policy ? (
+    <RankingCohortPolicy key={[info.id, info.policy.mode, info.policy.inherit, info.policy.previous?.id, info.policy.stale].join(':')}
+      info={info} apiFetch={apiFetch} onApplied={id => loadRanking(rankingStart, rankingEnd, id, true)} />
   ) : null;
 
   return (
@@ -18354,11 +18371,11 @@ function RankingTab({ mode, setMode, reloadRef, ranking, rankingStart, rankingEn
         </div>
       </div>
 
-      {cohortPicker}
-
       {mode === 'admin' ? (
         <>
+          {cohortPicker}
           <div className="btn-row">
+            {cohortScopeId ? <button type="button" className="secondary" onClick={() => setRankingPreset('cohort')}>기수 누적</button> : null}
             <button className="secondary" onClick={() => setRankingPreset('today')}>오늘</button>
             <button className="secondary" onClick={() => setRankingPreset('week')}>이번 주</button>
             <button className="secondary" onClick={() => setRankingPreset('month')}>이번 달</button>
@@ -18371,10 +18388,12 @@ function RankingTab({ mode, setMode, reloadRef, ranking, rankingStart, rankingEn
           <table className="data-table">
             <thead><tr><th>순위</th><th>학생</th><th>출석일수</th><th>총 순공시간</th><th>일평균</th><th>외출</th><th>관리필요</th></tr></thead>
             <tbody>
-              {ranking.map((row, index) => (
+              {(!cohortScopeId || info ? ranking : []).map((row, index) => (
                 <tr key={row.studentId}>
                   <td>{index + 1}</td>
-                  <td>{row.name} / {[row.school, row.grade].filter(Boolean).join(' ')}</td>
+                  <td>{row.name} / {[row.school, row.grade].filter(Boolean).join(' ')}
+                    {row.continuedFromPreviousCohort ? <span className="muted small-block">직전 기수 포함</span> : null}
+                  </td>
                   <td>{row.attendanceDays}일</td>
                   <td>{formatMinutes(row.totalStudyMinutes)}</td>
                   <td>{formatMinutes(row.averageStudyMinutes)}</td>
@@ -18542,7 +18561,7 @@ function BroadcastRankingBoard({ apiFetch, reloadRef, cohortScopeId = '' }) {
       const timeout = setTimeout(() => request.abort(), 60000);
       setLoading(true);
       try {
-        const { periods } = await fetchRef.current('/api/ranking?' + params, { signal: request.signal });
+        const { periods, cohort, cohortPolicy } = await fetchRef.current('/api/ranking?' + params, { signal: request.signal });
         if (disposed) return;
         const fmt = (date) => date.slice(5).replace('-', '.');
         const result = {};
@@ -18552,7 +18571,9 @@ function BroadcastRankingBoard({ apiFetch, reloadRef, cohortScopeId = '' }) {
           const label = key === 'yesterday' ? fmt(start) + ' (어제)' : fmt(start) + ' ~ ' + fmt(end);
           result[key] = { rows: ranking, label };
         }
-        setSnapshot({ scope: cohortScopeId, data: result });
+        setSnapshot({ scope: cohortScopeId, data: result,
+          summary: cohort ? cohort.name + (cohortPolicy?.mode === 'continue' ? ' · 직전 기수 포함' : ' · 이번 기수만') : '',
+        });
         setRefreshFailed(false);
       } catch {
         // 일시적인 통신 오류에는 현재 기수의 마지막 정상 화면을 유지합니다.
@@ -18645,6 +18666,7 @@ function BroadcastRankingBoard({ apiFetch, reloadRef, cohortScopeId = '' }) {
             <span className="broadcast-badge">{board.badge}</span>
             <h3><span className="broadcast-emoji">{board.emoji}</span>{board.title}</h3>
             <div className="broadcast-meta">
+              {snapshot?.summary ? <span className="broadcast-unit">{snapshot.summary}</span> : null}
               <span className="broadcast-unit">{board.unitLabel}</span>
               {refreshFailed ? <span className="broadcast-stale" role="status">갱신 지연 · 이전 순위 표시 중</span> : null}
               <span className="broadcast-period">📆 {board.period}</span>

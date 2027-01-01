@@ -4,6 +4,7 @@
 // 엑셀 파싱과 컬럼 매핑은 브라우저에서 끝내고, 이 라우트는 확정된 패턴만 받습니다.
 // (파일을 서버로 올리지 않으므로 Vercel 요청 본문 한도에 걸리지 않습니다.)
 
+import { plannedAbsenceNotice } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { runInChunks } from '../../../lib/supabaseChunk';
 import { isAuthorized, unauthorizedResponse, requireTabPermission, getAuthorizedUser } from '../../../lib/auth';
@@ -315,6 +316,7 @@ export async function POST(request) {
     // 문제 있는 건만 빼고 계속 진행합니다.
     const nameByStudentId = new Map(entries.map((entry) => [String(entry.studentId || ''), entry.studentName || '']));
     const failedRows = [];
+    const savedSchedules = [];
     let created = 0;
 
     for (const group of chunk(payloads, CHUNK_SIZE)) {
@@ -322,6 +324,7 @@ export async function POST(request) {
         .from('student_daily_schedules')
         .upsert(group, { onConflict: 'student_id,schedule_date' });
       if (!error) {
+        savedSchedules.push(...group);
         created += group.length;
         continue;
       }
@@ -341,10 +344,12 @@ export async function POST(request) {
           });
           continue;
         }
+        savedSchedules.push(row);
         created += 1;
       }
     }
 
+    const absenceNotice = await plannedAbsenceNotice(supabase, savedSchedules);
     const failedByStudent = new Map();
     for (const row of failedRows) {
       const key = String(row.studentId);
@@ -454,6 +459,7 @@ export async function POST(request) {
       notInRoster,
       message: `${cohort ? `${cohort.name} · ` : ''}${startDate}~${endDate} 기간에 `
         + `학생 ${perStudent.length}명 · 시간표 ${created}건${breakCount ? ` · 외출 ${breakCount}건` : ''}${absentCount ? ` · 결석 ${absentCount}일` : ''}을 등록했습니다.`
+        + absenceNotice
         + `${skipped ? ` (기존 시간표가 있어 ${skipped}건 건너뜀)` : ''}`
         + `${clampedToCohort ? ` ※ 기간이 기수 일정(${cohort.startDate}~${cohort.endDate})에 맞춰 조정되었습니다.` : ''}`
         + `${notInRoster.length ? ` ※ 기수 명단에 없어 제외: ${notInRoster.slice(0, 5).join(', ')}${notInRoster.length > 5 ? ` 외 ${notInRoster.length - 5}명` : ''}` : ''}`
