@@ -24,7 +24,8 @@ import { PENALTY_CATEGORIES, CUSTOM_PENALTY_CATEGORY_KEY, buildPenaltyReason, ge
 import { getKstMinutesSinceDate } from '../lib/date';
 import { isPlannedAbsentSchedule } from '../lib/plannedAbsence';
 import { appendTranscriptChunk, buildPromptHint } from '../lib/transcriptCleanup';
-import { DAY_KEYS, DAY_LABELS, guessColumnMapping, buildWeeklyPatterns, matchPatternsToStudents, formatWeeklySummary } from '../lib/scheduleImport';
+import { DAY_KEYS, DAY_LABELS, guessColumnMapping, buildWeeklyPatterns, matchPatternsToStudents, formatWeeklySummary, confirmedDays } from '../lib/scheduleImport';
+import ScheduleResponseEditor from './ScheduleResponseEditor';
 import { buildSpecialOverrides, formatSpecialItem } from '../lib/specialScheduleParse';
 import { BRAND_NAME } from '../lib/brand';
 import { PRODUCT_TIERS, getProductTierLabel, getProductTier } from '../lib/productTier';
@@ -2403,6 +2404,7 @@ export default function Page() {
   // v41-219: 학생 시간표 메뉴 안의 화면 전환. 설문 시간표 일괄 등록(학부모 제출 확인·반영)은
   // 직원도 써야 해서 총괄관리자 전용인 설정 메뉴에서 이곳으로 옮겼습니다.
   const [scheduleMenuView, setScheduleMenuView] = useState('calendar');
+  const [scheduleSurvey, setScheduleSurvey] = useState(null);
   const [scheduleBaseDate, setScheduleBaseDate] = useState(getKstDateString());
   const [scheduleStudentFilter, setScheduleStudentFilter] = useState('all');
   const [scheduleQuickPopup, setScheduleQuickPopup] = useState(null);
@@ -5464,6 +5466,14 @@ export default function Page() {
       const unmatchedText = result.unmatched ? ` · 미매칭 ${result.unmatched}명(${(result.unmatchedNames || []).slice(0, 5).join(', ')}${result.unmatchedNames?.length > 5 ? '…' : ''})` : '';
       const cohortText = result.cohortName ? `[${result.cohortName}] ` : '';
       setMessage(`${cohortText}${surveyType === 'parent' ? '학부모' : '학생'} 설문 업로드 완료: ${result.total}건(신규 ${result.added ?? 0} · 갱신 ${result.updated ?? 0}) · 매칭 ${result.matched}명${unmatchedText}`);
+      if (surveyType === 'parent' && result.cohortId && hasPagePermission(currentUser, 'schedules')
+        && Object.values(guessColumnMapping(headers).days).some(index => index != null)
+        && confirm(cohortText + '학부모 설문을 저장했습니다. 이 파일로 개인 시간표를 미리 볼까요? 검토 후 일괄 등록을 눌러야 시간표가 저장됩니다.')) {
+        setScheduleSurvey({ name: file.name, cohortId: result.cohortId, headers,
+          rows: matrix.slice(1).filter(row => row.some(cell => String(cell ?? '').trim())) });
+        setScheduleMenuView('import');
+        setActiveTab('schedules');
+      }
     } catch (error) {
       setMessage(`설문 업로드 실패: ${error.message || error}`);
     } finally {
@@ -5656,7 +5666,7 @@ export default function Page() {
       breaks: (scheduleBreaksBySchedule[schedule.id] || []).map((item) => ({
         leaveStart: item.leave_start?.slice(0, 5) || '',
         returnTime: item.return_time?.slice(0, 5) || '',
-        reason: item.reason || '기타',
+        reason: item.reason ?? '기타',
         reasonDetail: item.reason_detail || '',
         breakNote: item.break_note || '',
       })),
@@ -6474,7 +6484,9 @@ export default function Page() {
               <button className={scheduleMenuView === 'import' ? 'active' : ''} onClick={() => setScheduleMenuView('import')}>설문 시간표 일괄 등록</button>
             </div>
             {scheduleMenuView === 'import' ? (
-              <ScheduleImportTab students={settingsStudents?.length ? settingsStudents : students} apiFetch={apiFetch} setMessage={setMessage} />
+              <ScheduleImportTab students={settingsStudents?.length ? settingsStudents : students} apiFetch={apiFetch} setMessage={setMessage}
+                survey={scheduleSurvey} setSurvey={setScheduleSurvey} currentCohortId={cohortScopeId}
+                scheduleConfig={defaultScheduleConfig} cohortConfigs={defaultScheduleCohortConfigs} />
             ) : (
             <SchedulesTab
               onOpenConfirmInbox={() => setScheduleMenuView('import')}
@@ -7916,7 +7928,7 @@ function ActivitySchedulePopup({ popup, setPopup, savePopup, updateBreak, addBre
                     <div className="time-grid">
                       <div className="field"><label>외출 시작</label><TimeSelect value={item.leaveStart} onChange={(value) => updateBreak(index, 'leaveStart', value)} /></div>
                       <div className="field"><label>복귀 예정</label><TimeSelect value={item.returnTime} onChange={(value) => updateBreak(index, 'returnTime', value)} /></div>
-                      <div className="field"><label>외출 사유</label><select value={item.reason} onChange={(e) => updateBreak(index, 'reason', e.target.value)}>{BREAK_REASON_OPTIONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
+                      <div className="field"><label>외출 사유</label><select value={item.reason} onChange={(e) => updateBreak(index, 'reason', e.target.value)}><option value=""></option>{BREAK_REASON_OPTIONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
                       <div className="field"><label>상세 사유</label><input value={item.reasonDetail} onChange={(e) => updateBreak(index, 'reasonDetail', e.target.value)} placeholder="예: 고수학 특강" /></div>
                     </div>
                     <div className="field"><label>외출 메모</label><input value={item.breakNote} onChange={(e) => updateBreak(index, 'breakNote', e.target.value)} placeholder="예: 학부모 확인 완료" /></div>
@@ -11385,7 +11397,7 @@ function CohortSettingsTab({ apiFetch, setMessage, onCohortDataChanged }) {
 
 // v41-149: 설문 응답 엑셀 → 학생 개인 시간표 일괄 등록
 // 설문 양식이 기수마다 달라도 쓸 수 있도록, 헤더를 읽어 사용자가 컬럼을 직접 연결합니다.
-function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
+function ScheduleImportTab({ students = [], apiFetch, setMessage, survey, setSurvey, currentCohortId, scheduleConfig, cohortConfigs }) {
   const today = getKstDateString();
   const fileRef = useRef(null);
   const [fileName, setFileName] = useState('');
@@ -11395,7 +11407,9 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
   const [range, setRange] = useState({ start: today, end: today });
   const [conflictMode, setConflictMode] = useState('skip');
   // 설문의 "기본 일정 준수"가 가리키는 시간. 요일 칸 해석의 기준이 됩니다.
-  const [baseTimes, setBaseTimes] = useState({ weekdayIn: '09:00', weekdayOut: '22:00', satIn: '09:00', satOut: '18:00' });
+  const [customTimes, setBaseTimes] = useState(null);
+  const [edits, setEdits] = useState({});
+  const [reviewsOnly, setReviewsOnly] = useState(false);
   const [applying, setApplying] = useState(false);
   const [result, setResult] = useState(null);
   const [notice, setNotice] = useState('');
@@ -11410,6 +11424,13 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
   // 기수를 고르면 기간은 기수 일정으로 고정합니다. 필요할 때만 직접 수정합니다.
   const [rangeUnlocked, setRangeUnlocked] = useState(false);
   const [rosterBusy, setRosterBusy] = useState(false);
+  const variants = (cohortConfigs?.[cohortId] || scheduleConfig)?.variants;
+  const baseTimes = useMemo(() => customTimes || ({
+    weekdayIn: variants?.weekday?.plannedCheckIn || '09:00',
+    weekdayOut: variants?.weekday?.plannedCheckOut || '22:00',
+    satIn: variants?.saturday?.plannedCheckIn || '09:00',
+    satOut: variants?.saturday?.plannedCheckOut || '18:00',
+  }), [customTimes, variants]);
 
   const loadCohorts = useCallback(async () => {
     try {
@@ -11430,10 +11451,24 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
     (async () => {
       const data = await loadCohorts();
       // 오늘이 속한 기수(없으면 다음 기수)를 미리 골라 둡니다.
-      const preferred = data?.defaultCohortId
+      const requested = survey?.cohortId || currentCohortId;
+      const found = data?.cohorts?.find(item => String(item.id) === String(requested));
+      const preferred = found?.id || data?.defaultCohortId
         || (data?.cohorts || []).find((item) => item.isCurrent)?.id
         || '';
       if (preferred) selectCohort(preferred, data?.cohorts || []);
+      if (survey) {
+        setSurvey(null);
+        if (!found) {
+          setNotice('설문을 저장한 기수를 확인할 수 없습니다. 해당 기수를 선택하고 파일을 다시 올려 주세요.');
+          return;
+        }
+        setFileName(survey.name);
+        setHeaders(survey.headers);
+        setRows(survey.rows);
+        setMapping(guessColumnMapping(survey.headers));
+        setNotice('학부모 설문을 불러왔습니다. 아래에서 개인 시간표를 확인한 뒤 등록해 주세요.');
+      }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -11444,7 +11479,17 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
   );
 
   function selectCohort(nextId, cohortList) {
+    if (!cohortList && String(nextId) === String(cohortId)) return;
     const list = cohortList || cohorts;
+    setBaseTimes(null);
+    setEdits({});
+    setReviewsOnly(false);
+    setConflictMode('skip');
+    setMapping(null);
+    setHeaders([]);
+    setFileName('');
+    setRows([]);
+    setNotice('');
     setCohortId(nextId);
     setRangeUnlocked(false);
     setResult(null);
@@ -11458,6 +11503,11 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
     try {
       setNotice('');
       setResult(null);
+      setEdits({});
+      setReviewsOnly(false);
+      setMapping(null);
+      setRows([]);
+      setConflictMode('skip');
       setFileName(file.name);
       const XLSX = await import('xlsx');
       const buffer = await file.arrayBuffer();
@@ -11482,21 +11532,34 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
     }
   }
 
-  const baseByDay = useMemo(() => ({
-    mon: { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut },
-    tue: { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut },
-    wed: { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut },
-    thu: { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut },
-    fri: { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut },
-    sat: { checkIn: baseTimes.satIn, checkOut: baseTimes.satOut },
-    sun: { checkIn: baseTimes.satIn, checkOut: baseTimes.satOut },
-  }), [baseTimes]);
+  const baseByDay = useMemo(() => {
+    const preferConfigured = Boolean(customTimes);
+    const weekday = { checkIn: baseTimes.weekdayIn, checkOut: baseTimes.weekdayOut, preferConfigured };
+    const weekend = { checkIn: baseTimes.satIn, checkOut: baseTimes.satOut, preferConfigured };
+    return { mon: weekday, tue: weekday, wed: weekday, thu: weekday, fri: weekday, sat: weekend, sun: weekend };
+  }, [baseTimes, customTimes]);
 
   // 특별 일정은 "7/21" 처럼 연도가 없으므로 적용 기간을 기준으로 연도를 정합니다.
   // 기수를 골랐으면 그 기수 명단에 있는지도 함께 표시합니다.
   const patterns = useMemo(() => {
     if (!mapping || !rows.length) return [];
-    const built = buildWeeklyPatterns(rows, mapping, baseByDay, { periodStart: range.start, periodEnd: range.end });
+    // 운영일과 기수 기간을 먼저 반영해 등록 요청과 같은 날짜 목록을 보여 준다.
+    const periodStart = selectedCohort?.startDate > range.start ? selectedCohort.startDate : range.start;
+    const periodEnd = selectedCohort?.endDate < range.end ? selectedCohort.endDate : range.end;
+    const closedDates = new Set();
+    const openDays = new Set();
+    const start = Date.parse(periodStart);
+    for (let n = 0; n < 121 && Number.isFinite(start); n++) {
+      const date = new Date(start + n * 86400000);
+      const iso = date.toISOString().slice(0, 10);
+      if (iso > periodEnd) break;
+      if (!resolveScheduleForDate(scheduleConfig, iso).operating) closedDates.add(iso);
+      else openDays.add(DAY_KEYS[(date.getUTCDay() + 6) % 7]);
+    }
+    const days = { ...mapping.days };
+    if (!openDays.has('sat') && variants?.saturday?.enabled === false) days.sat = null;
+    if (!openDays.has('sun') && variants?.sunday?.enabled === false) days.sun = null;
+    const built = buildWeeklyPatterns(rows, { ...mapping, days }, baseByDay, { periodStart, periodEnd, edits, closedDates });
     const matched = matchPatternsToStudents(built, students);
     if (!cohortId) return matched.map((item) => ({ ...item, inCohort: true }));
     const roster = new Set((rosters[cohortId] || []).map(String));
@@ -11504,20 +11567,25 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
       ...item,
       inCohort: item.student ? roster.has(String(item.student.id)) : false,
     }));
-  }, [mapping, rows, students, baseByDay, range.start, range.end, cohortId, rosters]);
+  }, [mapping, rows, students, baseByDay, range.start, range.end, cohortId, rosters, edits, variants, scheduleConfig, selectedCohort]);
 
-  const ready = patterns.filter((item) => item.matchStatus === 'matched' && item.filledDays > 0 && item.inCohort);
+  const ready = patterns.filter((item) => item.matchStatus === 'matched' && item.previewDates.length > 0 && item.inCohort && !cohortState.loading);
+  const reviewCount = patterns.filter(item => item.issues.length).length;
+  const duplicateCount = patterns.reduce((n, item) => n + (item.duplicateCount || 0), 0);
+  function updateResponse(rowIndex, field, value) {
+    setResult(null);
+    setEdits(prev => ({ ...prev, [rowIndex]: { ...prev[rowIndex], [field]: value } }));
+  }
   // 학생 DB에는 있지만 이 기수 명단에 없는 학생 — 명단에 넣을지 결정해야 합니다.
   const notInCohort = patterns.filter((item) => item.matchStatus === 'matched' && !item.inCohort);
-  const problems = patterns.filter((item) => item.matchStatus !== 'matched' || item.filledDays === 0);
+  const problems = patterns.filter((item) => item.matchStatus !== 'matched');
   const rosterCount = (rosters[cohortId] || []).length;
   // 명단에는 있는데 이번 엑셀에 응답이 없는 학생 (설문 미제출)
   const missingFromSurvey = useMemo(() => {
     if (!cohortId || !patterns.length) return [];
-    const answered = new Set(ready.map((item) => String(item.student.id)));
+    const answered = new Set(patterns.filter(item => item.student).map(item => String(item.student.id)));
     const roster = new Set((rosters[cohortId] || []).map(String));
     return students.filter((student) => roster.has(String(student.id)) && !answered.has(String(student.id)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cohortId, rosters, students, patterns]);
 
   // 기수 명단에 없는 응답자를 이번 기수 명단에 추가합니다.
@@ -11545,6 +11613,8 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
   }
 
   function setDayColumn(dayKey, value) {
+    setEdits(prev => Object.fromEntries(Object.entries(prev).map(([i, row]) => [i, { ...row, [dayKey]: undefined }])));
+    setResult(null);
     setMapping((prev) => ({
       ...prev,
       days: { ...prev.days, [dayKey]: value === '' ? null : Number(value) },
@@ -11557,18 +11627,19 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
     if (range.start > range.end) return alert('종료일이 시작일보다 빠릅니다.');
     const specialSummary = ready.reduce((sum, item) => {
       const overrides = buildSpecialOverrides(item.special?.items || [], { periodStart: range.start, periodEnd: range.end });
-      return { absent: sum.absent + overrides.absent.length, away: sum.away + overrides.away.length };
-    }, { absent: 0, away: 0 });
+      return { absent: sum.absent + overrides.absent.length, away: sum.away + overrides.away.length, shifts: sum.shifts + overrides.shifts.length };
+    }, { absent: 0, away: 0, shifts: 0 });
     const ok = confirm(
       `${selectedCohort ? `[${selectedCohort.name}] ` : ''}학생 ${ready.length}명의 개인 시간표를 ${range.start} ~ ${range.end} 기간에 등록합니다.\n\n`
-      + (specialSummary.absent || specialSummary.away
-        ? `특별 일정: 결석 ${specialSummary.absent}일 · 외출 ${specialSummary.away}건이 함께 반영됩니다.\n`
+      + (reviewCount ? `확인 필요 ${reviewCount}명 · 미확정 요일과 날짜는 제외하며 기존 기록을 유지합니다.\n` : '')
+      + (specialSummary.absent || specialSummary.away || specialSummary.shifts
+        ? `특별 일정 후보 · 결석 ${specialSummary.absent}일 · 외출 ${specialSummary.away}건 · 등하원 변경 ${specialSummary.shifts}건 (등록 시 휴무일과 충돌일 제외)\n`
         : '')
       + (notInCohort.length
         ? `기수 명단에 없는 ${notInCohort.length}명(${notInCohort.map((item) => item.name).join(', ')})은 등록되지 않습니다.\n`
         : '')
       + (conflictMode === 'overwrite'
-        ? '이미 저장된 시간표가 있으면 덮어씁니다.'
+        ? '등록 대상 전체의 기존 시간표와 외출 내역을 덮어씁니다. 직접 수정했던 일정도 바뀔 수 있습니다.'
         : '이미 저장된 시간표가 있는 날짜는 건너뜁니다.')
       + '\n\n계속할까요?'
     );
@@ -11587,7 +11658,7 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
           entries: ready.map((item) => ({
             studentId: item.student.id,
             studentName: item.student.name,
-            days: item.days,
+            days: confirmedDays(item.days),
             special: buildSpecialOverrides(item.special?.items || [], { periodStart: range.start, periodEnd: range.end }),
           })),
         }),
@@ -11619,7 +11690,7 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
           entries: ready.map((item) => ({
             studentId: item.student.id,
             studentName: item.student.name,
-            days: item.days,
+            days: confirmedDays(item.days, { includeReview: true }),
             // 학부모가 화면에서 직접 고칠 수 있도록 해석된 항목 그대로 보냅니다.
             special: item.special?.items || [],
             specialRaw: item.special?.raw || '',
@@ -11804,14 +11875,19 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
             </div>
             <div className="field">
               <label>특별 일정 항목 (선택)</label>
-              <select value={mapping.specialColumn ?? ''} onChange={(e) => setMapping((prev) => ({ ...prev, specialColumn: e.target.value === '' ? null : Number(e.target.value) }))}>
+              <select value={mapping.specialColumn ?? ''} onChange={(e) => {
+                const specialColumn = e.target.value === '' ? null : Number(e.target.value);
+                setMapping(prev => ({ ...prev, specialColumn }));
+                setEdits(prev => Object.fromEntries(Object.entries(prev).map(([i, row]) => [i, { ...row, special: undefined }])));
+                setResult(null);
+              }}>
                 <option value="">사용 안 함</option>
                 {headers.map((header, index) => <option key={index} value={index}>{header || `(${index + 1}번째 열)`}</option>)}
               </select>
-              <span className="hint">“7/21 방학식 결석”, “8/11(화) 9:00~12:00 병원 예약”처럼 특정 날짜 예외를 적은 자유 서술 칸입니다. 연결하면 해당 날짜만 결석·외출로 자동 등록합니다.</span>
+              <span className="hint">특별 일정에 적은 등원·하원 변경, 결석, 외출은 해당 날짜에만 반영합니다. 휴무일은 등록하지 않습니다.</span>
             </div>
             <div className="schedule-import-base-row">
-              <span>설문의 “기본 일정 준수”가 뜻하는 시간</span>
+              <span>기본 일정{variants?.saturday?.enabled === false ? ' · 토요일 휴무' : ''}{variants?.sunday?.enabled === false ? ' · 일요일 휴무' : ''}</span>
               <label>평일<input type="time" value={baseTimes.weekdayIn} onChange={(e) => setBaseTimes({ ...baseTimes, weekdayIn: e.target.value })} />~<input type="time" value={baseTimes.weekdayOut} onChange={(e) => setBaseTimes({ ...baseTimes, weekdayOut: e.target.value })} /></label>
               <label>토요일<input type="time" value={baseTimes.satIn} onChange={(e) => setBaseTimes({ ...baseTimes, satIn: e.target.value })} />~<input type="time" value={baseTimes.satOut} onChange={(e) => setBaseTimes({ ...baseTimes, satOut: e.target.value })} /></label>
             </div>
@@ -11822,10 +11898,13 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
             <span>
               등록 가능 {ready.length}명 · 이름 매칭 실패 {problems.length}명
               {selectedCohort ? ` · ${selectedCohort.name} 명단 밖 ${notInCohort.length}명` : ''} ·
-              해석 확인 필요 {ready.filter((item) => item.reviewDays > 0).length}명 ·
-              특별 일정 {ready.filter((item) => (item.special?.items || []).length).length}명(확인 필요 {ready.filter((item) => item.special?.needsReview).length}명).
-              ⚠ 표시된 학생은 등록 후 학생 시간표 화면에서 해당 요일·날짜를 확인해 주세요.
+              확인 필요 {reviewCount}명 · 특별 일정 {ready.filter((item) => item.special.items.length).length}명
+              {duplicateCount > 0 ? ` · 중복 제출 ${duplicateCount}건 제외 (최신 응답 사용)` : ''}
             </span>
+            <div className={reviewCount ? 'schedule-import-notice warn' : 'schedule-import-notice'}>
+              학원 시간은 외출로 잡고, 마감까지 이어지면 처음 나가는 시각을 하원으로 봅니다. 설문에 적힌 사유만 일정 메모에 남깁니다.
+              {' '}확인 필요로 표시된 요일과 날짜는 등록에서 제외합니다. 원문을 펼쳐 수정하면 미리보기가 바뀝니다.
+            </div>
 
             {notInCohort.length ? (
               <div className="schedule-import-notice warn">
@@ -11850,8 +11929,12 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
               </div>
             ) : null}
 
+            <label>
+              <input type="checkbox" checked={reviewsOnly} onChange={e => setReviewsOnly(e.target.checked)} />
+              {' '}확인 필요·수정 중인 응답만 보기 · 등록 대상은 그대로 유지됩니다.
+            </label>
             <div className="schedule-import-preview">
-              {patterns.map((item) => (
+              {patterns.filter(item => !reviewsOnly || item.issues.length || edits[item.rowIndex]).map((item) => (
                 <div key={`${item.rowIndex}-${item.name}`} className={`schedule-import-row ${item.matchStatus === 'matched' && !item.inCohort ? 'ambiguous' : item.matchStatus}`}>
                   <div className="schedule-import-row-name">
                     <b>{item.name}</b>
@@ -11859,7 +11942,10 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
                     {item.matchStatus === 'matched' && !item.inCohort ? <i className="warn">기수 명단에 없음</i> : null}
                     {item.matchStatus === 'not_found' ? <i className="bad">학생 없음</i> : null}
                     {item.matchStatus === 'ambiguous' ? <i className="warn">동명이인 {item.candidates.length}명</i> : null}
-                    {item.reviewDays > 0 ? <i className="warn">⚠ 확인 필요 {item.reviewDays}일</i> : null}
+                    {item.matchStatus === 'duplicate' ? <i className="warn">중복 확인 필요</i> : null}
+                    {item.duplicateCount ? <i className="ok">최신 응답 사용</i> : null}
+                    {item.issues.length ? <i className="warn">확인 필요</i> : null}
+                    {!item.previewDates.length ? <i className="bad">등록할 날짜 없음</i> : null}
                   </div>
                   <span className="schedule-import-row-summary">{formatWeeklySummary(item)}</span>
                   {(item.special?.items || []).length ? (
@@ -11873,6 +11959,9 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
                     </div>
                   ) : null}
                   {item.issues.length ? <em className="schedule-import-row-issue">{item.issues.join(' / ')}</em> : null}
+                  {!item.duplicateConflict ? (
+                    <ScheduleResponseEditor item={item} edits={edits[item.rowIndex]} onEdit={updateResponse} />
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -12054,7 +12143,7 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage }) {
                 ))}
                 {result.failed > 8 ? <li>… 외 {result.failed - 8}건</li> : null}
               </ul>
-              <span>원인을 고친 뒤 [기존 시간표가 있으면]을 <b>덮어쓰기</b>로 두고 다시 실행하면 빠진 부분만 채워집니다.</span>
+              <span>저장하지 못한 날짜만 채우려면 원인을 고친 뒤 <b>건너뛰기 (기존 값 보존)</b>를 선택하세요. 덮어쓰기는 이미 저장된 날짜의 외출 내역도 바꿉니다.</span>
             </div>
           ) : null}
 
@@ -13232,7 +13321,7 @@ function SchedulesTab(props) {
   function openActivityPopup(schedule) {
     const student = schedule.students;
     const dayDefaults = resolveForDate(schedule.schedule_date);
-    const breaks = getBreaks(schedule).map((item) => ({ leaveStart: item.leave_start?.slice(0, 5) || '', returnTime: item.return_time?.slice(0, 5) || '', reason: item.reason || '기타', reasonDetail: item.reason_detail || '', breakNote: item.break_note || '' }));
+    const breaks = getBreaks(schedule).map((item) => ({ leaveStart: item.leave_start?.slice(0, 5) || '', returnTime: item.return_time?.slice(0, 5) || '', reason: item.reason ?? '기타', reasonDetail: item.reason_detail || '', breakNote: item.break_note || '' }));
     setActivityPopup({ step: 'type', eventType: null, repeatMode: 'none', repeatWeekdays: [], repeatUntil: schedule.schedule_date, studentId: schedule.student_id, studentName: student?.name || '학생', studentInfo: [student?.school, student?.grade].filter(Boolean).join(' '), scheduleDate: schedule.schedule_date, plannedCheckIn: normalizeTime(schedule.planned_check_in) || dayDefaults.plannedCheckIn, plannedCheckOut: normalizeTime(schedule.planned_check_out) || dayDefaults.plannedCheckOut, parentConfirmed: Boolean(schedule.parent_confirmed), confirmationNote: schedule.confirmation_note || '', scheduleNote: schedule.schedule_note || '', breaks, plannedAbsent: Boolean(schedule.planned_absent), absentReason: schedule.absent_reason || '' });
   }
   function renderDayTimeline(date, student) {
@@ -20640,7 +20729,7 @@ function SurveyPanel({ surveyProps = {}, selectedStudent = null, selectedStudent
                 <input ref={studentFileRef} type="file" accept=".xlsx,.xls" disabled={uploading} onChange={() => handleFile(studentFileRef, 'student')} />
               </label>
               <label className="survey-upload-field">
-                <span>학부모 제출 설문</span>
+                <span>학부모 제출 설문 · 저장 후 시간표 미리보기</span>
                 <input ref={parentFileRef} type="file" accept=".xlsx,.xls" disabled={uploading} onChange={() => handleFile(parentFileRef, 'parent')} />
               </label>
             </div>

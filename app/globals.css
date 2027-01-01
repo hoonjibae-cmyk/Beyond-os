@@ -18367,6 +18367,17 @@ button.month-summary-chip.month-chip-button:hover{ filter: brightness(0.96); }
 .schedule-import-row-name i.bad { background: #fdeeee; color: #b4232b; }
 .schedule-import-row-summary { font-size: 12.5px; font-weight: 850; color: #4f473c; line-height: 1.45; }
 .schedule-import-row-issue { font-style: normal; font-size: 11.5px; font-weight: 850; color: #b4740d; line-height: 1.4; }
+.survey-response-editor { font-size: 13px; min-width: 0; color: #4f473c; }
+.survey-response-editor summary { width: fit-content; color: #235abb; cursor: pointer; padding: 5px 0; font-weight: 700; }
+.survey-response-editor p { margin: 4px 0; line-height: 1.6; }
+.survey-response-editor .response-line { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px; border-radius: 8px; }
+.survey-response-editor .pending { background: #fff6df; color: #84570c; }
+.survey-response-editor textarea { width: 100%; min-height: 36px; padding: 8px; font: inherit; resize: vertical; }
+.survey-response-editor small { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 5px; }
+@media (max-width: 720px) {
+  .survey-response-editor .response-line { grid-template-columns: minmax(0, 1fr); }
+  .survey-response-editor button { justify-self: start; }
+}
 /* v41-152: 설문 "특별 일정 상세"에서 읽어낸 날짜별 예외 */
 .schedule-import-special { display: flex; flex-wrap: wrap; gap: 5px; }
 .schedule-import-special .special-pill {
