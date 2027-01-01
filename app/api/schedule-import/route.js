@@ -6,7 +6,7 @@
 
 import { plannedAbsenceNotice } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
-import { runInChunks } from '../../../lib/supabaseChunk';
+import { saveSurveyRows, saveSurveyBreaks, scheduleKey } from '../../../lib/surveyScheduleSave';
 import { isAuthorized, unauthorizedResponse, requireTabPermission, getAuthorizedUser } from '../../../lib/auth';
 import { writeUserActionLog } from '../../../lib/actionLog';
 import { getKstDateString } from '../../../lib/date';
@@ -14,6 +14,7 @@ import {
   expandPatternToDates,
   applySpecialToDates,
   normalizeSpecialOverrides,
+  normalizeSurveyDay,
   DAY_KEYS,
   DAY_LABELS,
 } from '../../../lib/scheduleImport';
@@ -29,27 +30,6 @@ const CHUNK_SIZE = 300;
 
 function isValidDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
-}
-
-// v41-188: 자리수만 보던 것을 실제 시각인지까지 봅니다.
-// "17:75" 처럼 자리수는 맞지만 시각이 아닌 값이 그대로 DB 로 넘어가면
-// 그 행이 든 묶음(최대 300건)이 통째로 실패해 다른 학생 시간표까지 날아갔습니다.
-function isValidTime(value) {
-  const raw = String(value || '');
-  if (!/^\d{2}:\d{2}$/.test(raw)) return false;
-  const hour = Number(raw.slice(0, 2));
-  const minute = Number(raw.slice(3, 5));
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return false;
-  if (minute < 0 || minute > 59) return false;
-  if (hour < 0 || hour > 24) return false;
-  // 24시는 하루의 끝(24:00)만 허용됩니다.
-  if (hour === 24 && minute !== 0) return false;
-  return true;
-}
-
-function timeToMinutes(value) {
-  if (!isValidTime(value)) return null;
-  return Number(String(value).slice(0, 2)) * 60 + Number(String(value).slice(3, 5));
 }
 
 function addDays(dateString, amount) {
@@ -161,23 +141,12 @@ export async function POST(request) {
       return Response.json({ error: '학생이 매칭되지 않았습니다.' }, { status: 400 });
     }
 
-    const existingKeys = new Set();
-    try {
-      const { data: existingRows } = await supabase
-        .from('student_daily_schedules')
-        .select('student_id, schedule_date')
-        .in('student_id', studentIds)
-        .gte('schedule_date', startDate)
-        .lte('schedule_date', endDate);
-      for (const row of existingRows || []) {
-        existingKeys.add(`${row.student_id}|${row.schedule_date}`);
-      }
-    } catch {
-      // 조회 실패 시에는 보수적으로 전부 신규로 간주하지 않고 그대로 진행합니다.
+    if (studentIds.length !== entries.length) {
+      return Response.json({ error: '중복 응답 또는 학생 정보가 없는 응답을 확인하세요.' }, { status: 400 });
     }
 
     // v41-152: 결석일을 기록하려면 planned_absent 컬럼(v41-73 마이그레이션)이 필요합니다.
-    // 없으면 결석 표시는 건너뛰고 등하원 시간표만 등록합니다.
+    // 결석을 정상 등원으로 저장하지 않도록 지원 여부를 먼저 확인합니다.
     let absenceSupported = true;
     try {
       const { error } = await supabase.from('student_daily_schedules').select('planned_absent').limit(1);
@@ -188,25 +157,16 @@ export async function POST(request) {
 
     // v41-193: 기간 안에서 운영하지 않는 날(공휴일·휴무 지정, 토·일 미운영 등)을 미리 모읍니다.
     const closedDateSet = new Set();
-    try {
-      const scheduleConfig = await getDefaultScheduleConfig(supabase);
-      let cursor = startDate;
-      let guard = 0;
-      while (cursor <= endDate && guard <= MAX_RANGE_DAYS + 1) {
-        if (!resolveScheduleForDate(scheduleConfig, cursor).operating) closedDateSet.add(cursor);
-        cursor = addDays(cursor, 1);
-        guard += 1;
-      }
-    } catch {
-      // 설정을 못 읽으면 예전처럼 전부 등록합니다.
+    const scheduleConfig = await getDefaultScheduleConfig(supabase);
+    let cursor = startDate;
+    while (cursor <= endDate) {
+      if (!resolveScheduleForDate(scheduleConfig, cursor).operating) closedDateSet.add(cursor);
+      cursor = addDays(cursor, 1);
     }
 
     const payloads = [];
     const perStudent = [];
-    const breakPlans = [];
-    const absentPlans = [];
-    let absentCount = 0;
-    let specialSkipped = 0;
+    const breaksByKey = new Map();
 
     for (const entry of entries) {
       const studentId = String(entry.studentId || '').trim();
@@ -218,26 +178,9 @@ export async function POST(request) {
       for (const dayKey of DAY_KEYS) {
         const config = entry.days?.[dayKey];
         if (!config) continue;
-        const checkIn = isValidTime(config.checkIn) ? config.checkIn : '';
-        const checkOut = isValidTime(config.checkOut) ? config.checkOut : '';
-
-        // v41-188: 자리수는 맞지만 시각이 아닌 값(예: 17:75)은 여기서 걸러 냅니다.
-        if (config.checkIn && !checkIn) invalidDayNotes.push(`${DAY_LABELS[dayKey]} 등원 시각을 읽지 못했습니다(${config.checkIn})`);
-        if (config.checkOut && !checkOut) invalidDayNotes.push(`${DAY_LABELS[dayKey]} 하원 시각을 읽지 못했습니다(${config.checkOut})`);
-
-        if (!checkIn && !checkOut) continue;
-
-        // v41-188: 하원이 등원보다 빠르거나 같은 시간표는 만들지 않습니다.
-        // 설문에 시각이 하나만 적혀 있어 하원으로 추정하는 과정에서 생기며,
-        // 그대로 저장하면 순공시간과 출결 판정이 그 날만 어긋납니다.
-        const inMinutes = timeToMinutes(checkIn);
-        const outMinutes = timeToMinutes(checkOut);
-        if (inMinutes !== null && outMinutes !== null && outMinutes <= inMinutes) {
-          invalidDayNotes.push(`${DAY_LABELS[dayKey]} 하원(${checkOut})이 등원(${checkIn})보다 빠릅니다`);
-          continue;
-        }
-
-        days[dayKey] = { checkIn, checkOut };
+        const day = normalizeSurveyDay(config);
+        if (!day) invalidDayNotes.push(DAY_LABELS[dayKey] + ' 등하원·외출 시각 확인 필요');
+        else days[dayKey] = day;
       }
 
       // 특정 날짜 예외(가족여행 결석 · 병원 외출 · 늦은 등원 시작일)를 덮어씌웁니다.
@@ -245,23 +188,20 @@ export async function POST(request) {
       const baseDates = expandPatternToDates({ days }, startDate, endDate, MAX_RANGE_DAYS + 1);
       // v41-193: 공휴일·휴무로 지정한 날에는 시간표를 만들지 않습니다.
       // 설정 · 기본 시간표의 휴무 지정이 설문 응답보다 우선입니다.
-      const dates = applySpecialToDates(baseDates, special).filter((item) => !closedDateSet.has(item.date));
-      if (!absenceSupported) specialSkipped += special.absent.length;
-
-      let created = 0;
-      let skipped = 0;
-      let absentDays = 0;
-
+      const conflicts = [];
+      const dates = applySpecialToDates(baseDates.filter(row => !closedDateSet.has(row.date)), special, conflicts);
+      if (conflicts.length) invalidDayNotes.push('등하원 충돌 ' + conflicts.join(', '));
+      if (!absenceSupported && dates.some(row => row.absent)) {
+        return Response.json({ error: '결석 기능을 확인할 수 없어 등록을 중단했습니다. 기존 시간표를 유지합니다.' }, { status: 409 });
+      }
       for (const item of dates) {
-        const key = `${studentId}|${item.date}`;
-        if (existingKeys.has(key) && conflictMode === 'skip') { skipped += 1; continue; }
         const payload = {
           student_id: studentId,
           schedule_date: item.date,
-          planned_check_in: item.checkIn || '09:00',
-          planned_check_out: item.checkOut || '22:00',
+          planned_check_in: item.checkIn || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckIn,
+          planned_check_out: item.checkOut || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckOut,
           schedule_note: String(
-            body.scheduleNote || (cohort ? `${cohort.name} 설문 응답 기준 자동 등록` : '설문 응답 기준 자동 등록'),
+            item.note || body.scheduleNote || (cohort ? `${cohort.name} 설문 응답 기준 자동 등록` : '설문 응답 기준 자동 등록'),
           ).slice(0, 200),
           // v41-186: student_daily_schedules 에는 created_by 컬럼이 없습니다.
           // (v15 스키마에서 created_by 는 parent_notification_logs 쪽 컬럼입니다)
@@ -271,25 +211,16 @@ export async function POST(request) {
           payload.planned_absent = Boolean(item.absent);
           payload.absent_reason = item.absent ? String(item.absentReason || '').slice(0, 100) || '설문 특별일정' : null;
         }
-        if (item.absent) {
-          absentDays += 1;
-          absentCount += 1;
-          absentPlans.push({ studentId, date: item.date });
-        }
         payloads.push(payload);
-        // 정기 외출(학원 등)은 별도 테이블에 저장하므로 날짜와 함께 모아둡니다.
-        if (!item.absent && Array.isArray(item.breaks) && item.breaks.length) {
-          breakPlans.push({ studentId, date: item.date, breaks: item.breaks });
-        }
-        created += 1;
+        breaksByKey.set(scheduleKey(payload), item.absent ? [] : (item.breaks || []));
       }
 
       perStudent.push({
         studentId,
         studentName: entry.studentName || '',
-        created,
-        skipped,
-        absentDays,
+        created: 0,
+        skipped: 0,
+        absentDays: 0,
         startFrom: special.startFrom || '',
         totalDates: dates.length,
         // v41-188: 시각이 이상해서 만들지 않은 요일
@@ -303,120 +234,60 @@ export async function POST(request) {
         created: 0,
         skipped: perStudent.reduce((sum, item) => sum + item.skipped, 0),
         perStudent,
-        message: '새로 등록할 날짜가 없습니다. (이미 개인 시간표가 있는 날짜는 건너뜁니다)',
+        message: '등록할 운영일이 없습니다. 확인 필요 항목과 기간을 확인해 주세요.',
       });
     }
 
-    // v41-188: 한 건이 실패해도 나머지는 살립니다.
-    //
-    // 지금까지는 묶음(최대 300건) 저장이 실패하면 그 자리에서 throw 해서,
-    // 앞 묶음은 이미 저장되고 뒤 묶음은 시도조차 못 한 채 오류만 떴습니다.
-    // 학생 단위로 payload 를 쌓기 때문에 "앞쪽 몇 명만 반영되고 나머지는 통째로 누락"
-    // 되는 결과가 나옵니다. 이제 실패한 묶음은 한 건씩 다시 넣어 원인을 가려내고,
-    // 문제 있는 건만 빼고 계속 진행합니다.
-    const nameByStudentId = new Map(entries.map((entry) => [String(entry.studentId || ''), entry.studentName || '']));
+    // 저장이 확인된 시간표만 출결과 외출에 연결합니다.
+    const nameByStudentId = new Map(entries.map(entry => [String(entry.studentId || ''), entry.studentName || '']));
     const failedRows = [];
     const savedSchedules = [];
-    let created = 0;
-
-    for (const group of chunk(payloads, CHUNK_SIZE)) {
-      const { error } = await supabase
-        .from('student_daily_schedules')
-        .upsert(group, { onConflict: 'student_id,schedule_date' });
-      if (!error) {
-        savedSchedules.push(...group);
-        created += group.length;
-        continue;
-      }
-      // 묶음이 실패하면 어느 건이 문제인지 한 건씩 확인합니다.
+    const skippedByStudent = new Map();
+    const skipExisting = conflictMode === 'skip';
+    async function saveGroup(group) {
+      const saved = await saveSurveyRows(supabase, group, skipExisting);
+      const ids = new Map(saved.map(item => [scheduleKey(item), item.id]));
       for (const row of group) {
-        const { error: rowError } = await supabase
-          .from('student_daily_schedules')
-          .upsert([row], { onConflict: 'student_id,schedule_date' });
-        if (rowError) {
-          failedRows.push({
-            studentId: row.student_id,
-            studentName: nameByStudentId.get(String(row.student_id)) || '',
-            date: row.schedule_date,
-            checkIn: row.planned_check_in,
-            checkOut: row.planned_check_out,
-            reason: rowError.message || '알 수 없는 오류',
-          });
-          continue;
-        }
-        savedSchedules.push(row);
-        created += 1;
+        const id = ids.get(scheduleKey(row));
+        if (id) savedSchedules.push({ ...row, id });
+        else skippedByStudent.set(row.student_id, (skippedByStudent.get(row.student_id) || 0) + 1);
       }
     }
-
-    const absenceNotice = await plannedAbsenceNotice(supabase, savedSchedules);
-    const failedByStudent = new Map();
-    for (const row of failedRows) {
-      const key = String(row.studentId);
-      if (!failedByStudent.has(key)) failedByStudent.set(key, 0);
-      failedByStudent.set(key, failedByStudent.get(key) + 1);
-    }
-    for (const item of perStudent) {
-      item.failed = failedByStudent.get(String(item.studentId)) || 0;
-      item.created = Math.max(0, item.created - item.failed);
-    }
-
-    // 정기 외출 저장: 방금 만든 시간표의 id를 찾아 연결합니다.
-    let breakCount = 0;
-    if (breakPlans.length || absentPlans.length) {
+    for (const group of chunk(payloads, CHUNK_SIZE)) {
       try {
-        const targetStudentIds = [...new Set([
-          ...breakPlans.map((item) => item.studentId),
-          ...absentPlans.map((item) => item.studentId),
-        ])];
-        const { data: scheduleRows } = await supabase
-          .from('student_daily_schedules')
-          .select('id, student_id, schedule_date')
-          .in('student_id', targetStudentIds)
-          .gte('schedule_date', startDate)
-          .lte('schedule_date', endDate);
-
-        const idByKey = {};
-        for (const row of scheduleRows || []) idByKey[`${row.student_id}|${row.schedule_date}`] = row.id;
-
-        const breakRows = [];
-        for (const plan of breakPlans) {
-          const scheduleId = idByKey[`${plan.studentId}|${plan.date}`];
-          if (!scheduleId) continue;
-          for (const item of plan.breaks) {
-            if (!item?.start) continue;
-            breakRows.push({
-              schedule_id: scheduleId,
-              leave_start: item.start,
-              return_time: item.end || null,
-              reason: '학원',
-              reason_detail: String(item.reason || '').slice(0, 100) || null,
+        await saveGroup(group);
+      } catch (error) {
+        // 형식·제약 오류만 행별로 분리한다. 전송 결과가 불확실한 요청은 반복하지 않는다.
+        if (!/^(22|23)/.test(error?.code || '')) throw error;
+        for (const row of group) {
+          try {
+            await saveGroup([row]);
+          } catch (rowError) {
+            failedRows.push({
+              studentId: row.student_id, studentName: nameByStudentId.get(row.student_id) || '',
+              date: row.schedule_date, checkIn: row.planned_check_in, checkOut: row.planned_check_out,
+              reason: rowError.message || '알 수 없는 오류',
             });
           }
         }
-
-        // 결석으로 바뀐 날짜에 남아 있던 외출도 함께 지웁니다.
-        const absentScheduleIds = absentPlans
-          .map((plan) => idByKey[`${plan.studentId}|${plan.date}`])
-          .filter(Boolean);
-
-        const scheduleIds = [...new Set([...breakRows.map((row) => row.schedule_id), ...absentScheduleIds])];
-        if (scheduleIds.length) {
-          // 같은 시간표에 기존 외출이 있으면 지우고 새로 넣습니다.
-          // v41-211: 기수 전체 기간 × 학생이면 수백 건이라 나눠서 지웁니다.
-      await runInChunks(scheduleIds, (part) => supabase
-        .from('student_schedule_breaks').delete().in('schedule_id', part));
-        }
-        if (breakRows.length) {
-          for (const group of chunk(breakRows, CHUNK_SIZE)) {
-            const { error } = await supabase.from('student_schedule_breaks').insert(group);
-            if (error) throw error;
-          }
-          breakCount = breakRows.length;
-        }
-      } catch {
-        // 외출 저장에 실패해도 등하원 시간표는 이미 저장된 상태로 둡니다.
       }
+    }
+
+    const created = savedSchedules.length;
+    const absentCount = savedSchedules.filter(row => row.planned_absent).length;
+    for (const item of perStudent) {
+      item.skipped = skippedByStudent.get(item.studentId) || 0;
+      item.failed = failedRows.filter(row => row.studentId === item.studentId).length;
+      const saved = savedSchedules.filter(row => row.student_id === item.studentId);
+      item.created = saved.length;
+      item.absentDays = saved.filter(row => row.planned_absent).length;
+    }
+    const absenceNotice = await plannedAbsenceNotice(supabase, savedSchedules);
+    let breakCount;
+    try {
+      breakCount = await saveSurveyBreaks(supabase, savedSchedules, breaksByKey, !skipExisting);
+    } catch (error) {
+      return Response.json({ error: '등하원 시간표 ' + created + '건 저장 후 외출 반영에 실패했습니다. 외출 내역을 확인해 주세요. ' + (error.message || '') }, { status: 500 });
     }
 
     await writeUserActionLog(supabase, request, {
@@ -463,7 +334,7 @@ export async function POST(request) {
         + `${skipped ? ` (기존 시간표가 있어 ${skipped}건 건너뜀)` : ''}`
         + `${clampedToCohort ? ` ※ 기간이 기수 일정(${cohort.startDate}~${cohort.endDate})에 맞춰 조정되었습니다.` : ''}`
         + `${notInRoster.length ? ` ※ 기수 명단에 없어 제외: ${notInRoster.slice(0, 5).join(', ')}${notInRoster.length > 5 ? ` 외 ${notInRoster.length - 5}명` : ''}` : ''}`
-        + `${specialSkipped ? ` ※ 결석 ${specialSkipped}건은 beyond-os-supabase-planned-absence-v41-73.sql 미실행으로 반영되지 않았습니다.` : ''}`
+
         + `${failedRows.length ? ` ※ 저장에 실패한 ${failedRows.length}건이 있습니다(${failedNames.slice(0, 5).join(', ')}${failedNames.length > 5 ? ` 외 ${failedNames.length - 5}명` : ''}). 아래 목록에서 사유를 확인하세요.` : ''}`
         + `${zeroStudents.length ? ` ※ 한 건도 등록되지 않은 학생 ${zeroStudents.length}명: ${zeroStudents.slice(0, 8).join(', ')}${zeroStudents.length > 8 ? ' 외' : ''}` : ''}`,
     });

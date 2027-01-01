@@ -8,14 +8,16 @@
 // 관리자가 화면에서 확인한 뒤 [반영]을 눌러야 개인 시간표가 바뀝니다.
 
 import crypto from 'crypto';
-import { runInChunks, selectInChunks } from '../../../lib/supabaseChunk';
+import { selectInChunks } from '../../../lib/supabaseChunk';
 import { plannedAbsenceNotice } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isAuthorized, unauthorizedResponse, requireTabPermission, getAuthorizedUser } from '../../../lib/auth';
 import { writeUserActionLog } from '../../../lib/actionLog';
 import { getKstDateString } from '../../../lib/date';
-import { DAY_KEYS, DAY_LABELS, expandPatternToDates, applySpecialToDates } from '../../../lib/scheduleImport';
-import { buildSpecialOverrides } from '../../../lib/specialScheduleParse';
+import { DAY_KEYS, DAY_LABELS, expandPatternToDates, applySpecialToDates, normalizeSurveyDay } from '../../../lib/scheduleImport';
+import { saveSurveyRows, saveSurveyBreaks, scheduleKey } from '../../../lib/surveyScheduleSave';
+import { validClock } from '../../../lib/scheduleTextParse';
+import { buildSpecialOverrides, isRealDate, SPECIAL_TYPE_LABELS } from '../../../lib/specialScheduleParse';
 import { normalizeCohort } from '../../../lib/cohorts';
 import { getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
 import { resolveScheduleForDate } from '../../../lib/defaultSchedule';
@@ -28,9 +30,6 @@ const MAX_RANGE_DAYS = 120;
 
 function isValidDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
-}
-function isValidTime(value) {
-  return /^\d{2}:\d{2}$/.test(String(value || ''));
 }
 function createToken() {
   return crypto.randomBytes(18).toString('base64url');
@@ -52,31 +51,10 @@ function getPublicBaseUrl(request) {
 
 // 저장/전송 전에 요일 시간표를 안전한 형태로 다듬습니다.
 export function normalizeWeekPattern(days = {}) {
-  const out = {};
-  for (const dayKey of DAY_KEYS) {
-    const config = days?.[dayKey];
-    if (!config) { out[dayKey] = null; continue; }
-    // v41-198: 매주 빠지는 요일은 사유까지 함께 보여 줘야 학부모가 맞는지 판단할 수 있습니다.
-    if (config.absent) {
-      out[dayKey] = { absent: true, absentReason: String(config.absentReason || '').slice(0, 60) };
-      continue;
-    }
-    const checkIn = isValidTime(config.checkIn) ? config.checkIn : '';
-    const checkOut = isValidTime(config.checkOut) ? config.checkOut : '';
-    if (!checkIn && !checkOut) { out[dayKey] = null; continue; }
-    const breaks = (Array.isArray(config.breaks) ? config.breaks : [])
-      .filter((item) => isValidTime(item?.start))
-      .slice(0, 4)
-      .map((item) => ({
-        start: item.start,
-        end: isValidTime(item.end) ? item.end : '',
-        reason: String(item.reason || '').slice(0, 60),
-      }));
-    // v41-199: 늦은 등원 / 이른 하원의 사유(일정 메모)를 학부모 화면까지 그대로 들고 갑니다.
-    // 여기서 지워 버리면 이미지에는 사유가 있는데 확인 링크에는 없는 상태가 됩니다.
-    out[dayKey] = { checkIn, checkOut, breaks, note: String(config.note || '').slice(0, 60) };
-  }
-  return out;
+  return Object.fromEntries(DAY_KEYS.map(key => {
+    const day = days?.[key];
+    return [key, day?.needsReview ? { needsReview: true } : normalizeSurveyDay(day)];
+  }));
 }
 
 // v41-199: 요일별 기준 시간표(기본 시간표). '늦은 등원 / 이른 하원' 판정 기준입니다.
@@ -107,7 +85,7 @@ async function buildBaseByDay(supabase, startDate, endDate) {
   return baseByDay;
 }
 
-const SPECIAL_TYPES = ['absent', 'away', 'start_from', 'unknown'];
+const SPECIAL_TYPES = Object.keys(SPECIAL_TYPE_LABELS);
 
 /**
  * v41-152: 특별 일정 항목을 저장/전송 전에 다듬습니다.
@@ -120,7 +98,7 @@ export function normalizeSpecialItems(items = [], { periodStart = '', periodEnd 
     const type = SPECIAL_TYPES.includes(item.type) ? item.type : 'unknown';
     const dates = [...new Set((Array.isArray(item.dates) ? item.dates : [])
       .map((date) => String(date || ''))
-      .filter((date) => isValidDate(date))
+      .filter((date) => isRealDate(date))
       // 기간 밖 날짜는 보여주지도, 반영하지도 않습니다.
       .filter((date) => (!periodStart || date >= periodStart) && (!periodEnd || date <= periodEnd)))]
       .sort()
@@ -128,14 +106,15 @@ export function normalizeSpecialItems(items = [], { periodStart = '', periodEnd 
     out.push({
       type,
       dates,
-      start: isValidTime(item.start) ? item.start : '',
-      end: isValidTime(item.end) ? item.end : '',
+      start: validClock(item.start) ? item.start : '',
+      end: validClock(item.end) ? item.end : '',
       reason: String(item.reason || '').slice(0, 120),
       raw: String(item.raw || '').slice(0, 200),
-      needsReview: Boolean(item.needsReview),
+      needsReview: Boolean(item.needsReview) || type === 'unknown',
+      replaceBreaks: Boolean(item.replaceBreaks),
       include: item.include === false ? false : true,
     });
-    if (out.length >= 30) break;
+    if (out.length >= 500) break;
   }
   return out;
 }
@@ -245,8 +224,7 @@ function buildRoutineForStudent(dayEntries) {
 }
 
 // 특별 일정을 학부모 확인 링크가 이해하는 형태로 바꿉니다.
-// 결석과 외출은 그대로 담기고, 그 날만 등하원 시각이 다른 경우는
-// 링크 스키마에 자리가 없어 안내 문구(specialRaw)로 함께 보냅니다.
+// 저장된 특정일은 정기 외출을 대체하는 실제 일정으로 보존합니다.
 function splitExceptions(exceptions) {
   const absentByReason = new Map();
   const away = [];
@@ -258,6 +236,9 @@ function splitExceptions(exceptions) {
       if (!absentByReason.has(reason)) absentByReason.set(reason, []);
       absentByReason.get(reason).push(item.date);
       continue;
+    }
+    for (const [type, start] of [['check_in', item.checkIn], ['check_out', item.checkOut]]) {
+      away.push({ type, dates: [item.date], start, reason: item.note || '', replaceBreaks: true });
     }
     customLines.push(
       `${item.date} 등하원 ${item.checkIn}~${item.checkOut}`
@@ -598,7 +579,13 @@ export async function POST(request) {
       }
 
       const baseDates = expandPatternToDates({ days }, row.start_date, row.end_date, MAX_RANGE_DAYS + 1);
-      const dates = applySpecialToDates(baseDates, overrides);
+      const scheduleConfig = await getDefaultScheduleConfig(supabase);
+      const conflicts = [];
+      const dates = applySpecialToDates(baseDates.filter(item => resolveScheduleForDate(scheduleConfig, item.date).operating), overrides, conflicts);
+      if (conflicts.length) return Response.json({ error: '등하원·외출 시각이 충돌합니다. ' + conflicts.join(', ') }, { status: 400 });
+      if (!absenceSupported && dates.some(item => item.absent)) {
+        return Response.json({ error: '결석 기능을 확인할 수 없어 시간표를 변경하지 않았습니다.' }, { status: 409 });
+      }
       if (!dates.length) {
         return Response.json({ error: '반영할 등원일이 없습니다.' }, { status: 400 });
       }
@@ -607,8 +594,8 @@ export async function POST(request) {
         const payload = {
           student_id: row.student_id,
           schedule_date: item.date,
-          planned_check_in: item.checkIn || '09:00',
-          planned_check_out: item.checkOut || '22:00',
+          planned_check_in: item.checkIn || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckIn,
+          planned_check_out: item.checkOut || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckOut,
           // v41-199: 학부모가 확인해 준 사유(타학원 등)가 있으면 그것을 일정 메모로 남깁니다.
           // '학부모 확인 시간표'는 등록 출처일 뿐이라 사유 자리를 차지하면
           // 다음에 시간표 이미지를 뽑을 때 늦은 등원 사유가 다시 비어 버립니다.
@@ -624,53 +611,16 @@ export async function POST(request) {
       });
       const absentDays = dates.filter((item) => item.absent).length;
 
+      const saved = [];
+      const breaksByKey = new Map(payloads.map((item, i) => [scheduleKey(item), dates[i].breaks]));
       for (const group of chunk(payloads, 300)) {
-        const { error } = await supabase
-          .from('student_daily_schedules')
-          .upsert(group, { onConflict: 'student_id,schedule_date' });
-        if (error) throw error;
+        saved.push(...await saveSurveyRows(supabase, group, false));
       }
-
       const absenceNotice = await plannedAbsenceNotice(supabase, payloads);
-
-      // 외출도 함께 반영합니다.
       try {
-        const { data: scheduleRows } = await supabase
-          .from('student_daily_schedules')
-          .select('id, schedule_date')
-          .eq('student_id', row.student_id)
-          .gte('schedule_date', row.start_date)
-          .lte('schedule_date', row.end_date);
-        const idByDate = {};
-        for (const item of scheduleRows || []) idByDate[item.schedule_date] = item.id;
-
-        const breakRows = [];
-        for (const item of dates) {
-          const scheduleId = idByDate[item.date];
-          if (!scheduleId || item.absent) continue;
-          for (const gap of item.breaks || []) {
-            if (!gap?.start) continue;
-            breakRows.push({
-              schedule_id: scheduleId,
-              leave_start: gap.start,
-              return_time: gap.end || null,
-              reason: '학원',
-              reason_detail: String(gap.reason || '').slice(0, 100) || null,
-            });
-          }
-        }
-        const touchedIds = dates.map((item) => idByDate[item.date]).filter(Boolean);
-        if (touchedIds.length) {
-          await runInChunks(touchedIds, (part) => supabase
-          .from('student_schedule_breaks').delete().in('schedule_id', part));
-        }
-        if (breakRows.length) {
-          for (const group of chunk(breakRows, 300)) {
-            await supabase.from('student_schedule_breaks').insert(group);
-          }
-        }
-      } catch {
-        // 외출 반영 실패는 등하원 반영을 되돌리지 않습니다.
+        await saveSurveyBreaks(supabase, saved, breaksByKey, true);
+      } catch (error) {
+        return Response.json({ error: '등하원 저장 후 외출 반영에 실패했습니다. ' + (error.message || '') }, { status: 500 });
       }
 
       const { data: updated, error: updateError } = await supabase

@@ -12,8 +12,10 @@ const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_LABELS = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' };
 
 // 학부모가 고를 수 있는 특별 일정 종류. '확인 필요(unknown)'는 고를 수 없고,
-// 날짜를 채워 넣으면 결석/외출 중 하나로 바꾸도록 안내합니다.
+// 날짜를 채워 넣으면 등원·하원·결석·외출 중 하나로 바꾸도록 안내합니다.
 const SPECIAL_CHOICES = [
+  { value: 'check_in', label: '등원 시각 변경' },
+  { value: 'check_out', label: '하원 시각 변경' },
   { value: 'absent', label: '결석 (하루 종일 안 옴)' },
   { value: 'away', label: '외출 (중간에 나갔다 옴)' },
   { value: 'start_from', label: '이 날부터 등원 시작' },
@@ -33,6 +35,7 @@ function describeSpecial(item) {
   if (item.type === 'away') {
     return `${when} · ${item.start || '?'} ~ ${item.end || '?'} 외출`;
   }
+  if (item.type === 'check_in' || item.type === 'check_out') return when + ' · ' + (item.start || '?') + ' ' + SPECIAL_TYPE_LABELS[item.type];
   if (item.type === 'absent') return `${when} · 결석`;
   return when;
 }
@@ -73,6 +76,7 @@ export default function ConfirmForm({
     reason: item?.reason || '',
     raw: item?.raw || '',
     needsReview: Boolean(item?.needsReview),
+    replaceBreaks: Boolean(item?.replaceBreaks),
     include: item?.include === false ? false : true,
   })));
   const [newDate, setNewDate] = useState({});
@@ -84,7 +88,7 @@ export default function ConfirmForm({
   const [error, setError] = useState('');
 
   const attendDays = useMemo(
-    () => DAY_KEYS.filter((key) => days[key] && !days[key].absent).length,
+    () => DAY_KEYS.filter((key) => days[key] && !days[key].absent && !days[key].needsReview).length,
     [days],
   );
 
@@ -96,7 +100,10 @@ export default function ConfirmForm({
     // (absent 표시가 남아 있으면 시간을 입력해도 등원일로 반영되지 않습니다)
     setDays((prev) => ({
       ...prev,
-      [dayKey]: attend ? (prev[dayKey] && !prev[dayKey].absent ? prev[dayKey] : emptyDay()) : null,
+      [dayKey]: attend ? (prev[dayKey] && !prev[dayKey].absent && !prev[dayKey].needsReview ? prev[dayKey] : {
+        ...emptyDay(), checkIn: baseByDay[dayKey]?.checkIn || emptyDay().checkIn,
+        checkOut: baseByDay[dayKey]?.checkOut || emptyDay().checkOut,
+      }) : null,
     }));
   }
   function setBreak(dayKey, index, patch) {
@@ -121,7 +128,10 @@ export default function ConfirmForm({
   }
 
   function setSpecialItem(key, patch) {
-    setSpecial((prev) => prev.map((item) => (item.key === key ? { ...item, ...patch } : item)));
+    setSpecial((prev) => prev.map((item) => (item.key === key ? {
+      ...item, ...patch,
+      needsReview: patch.type || patch.start || patch.end ? false : item.needsReview,
+    } : item)));
   }
   function addSpecialDate(key) {
     const date = newDate[key];
@@ -150,6 +160,12 @@ export default function ConfirmForm({
 
   async function submit(decision) {
     if (!guardianName.trim()) { setError('보호자 성함을 입력해 주세요.'); return; }
+    if (decision === 'change' && activeSpecial.some(item => item.type !== 'unknown' && (
+      !item.dates.length || (['check_in','check_out'].includes(item.type) && !item.start)
+      || (item.type === 'away' && (!item.start || !item.end || item.start >= item.end))))) {
+      setError('특별 일정의 날짜와 시각을 확인해 주세요.');
+      return;
+    }
     setError('');
     setSending(true);
     try {
@@ -207,7 +223,7 @@ export default function ConfirmForm({
             {DAY_KEYS.map((dayKey) => {
               const day = days[dayKey];
               // v41-198: 매주 빠지는 요일은 days[dayKey] = { absent: true, absentReason } 로 옵니다.
-              const attend = Boolean(day) && !day.absent;
+              const attend = Boolean(day) && !day.absent && !day.needsReview;
               const offReason = day?.absent ? String(day.absentReason || '').trim() : '';
               // v41-199: 늦은 등원 / 이른 하원 사유를 시각 바로 아래 줄에 붙입니다.
               const shift = describeShift(day, baseByDay?.[dayKey]);
@@ -230,7 +246,9 @@ export default function ConfirmForm({
                     ) : null}
                   </th>
                   {!attend ? (
-                    <td colSpan={3} className="off-cell">등원하지 않음{offReason ? ` · ${offReason}` : ''}</td>
+                    <td colSpan={3} className="off-cell">{day?.needsReview
+                      ? '등하원 시각 확인 필요 · 수정 화면에서 등원을 선택해 시간을 입력해 주세요.'
+                      : '등원하지 않음'}{offReason ? ` · ${offReason}` : ''}</td>
                   ) : (
                     <>
                       <td>
@@ -338,7 +356,7 @@ export default function ConfirmForm({
                   {review ? (
                     <span className="special-review">
                       ⚠ {item.type === 'unknown'
-                        ? '날짜를 읽지 못했습니다. 정해지셨다면 아래에서 알려주세요.'
+                        ? '일정이 확정되면 종류와 날짜, 시각을 알려주세요.'
                         : '날짜 또는 시각이 분명하지 않습니다. 확인해 주세요.'}
                     </span>
                   ) : null}
@@ -355,9 +373,10 @@ export default function ConfirmForm({
                           />{' '}적용
                         </label>
                         <select
-                          value={SPECIAL_CHOICES.some((choice) => choice.value === item.type) ? item.type : 'absent'}
-                          onChange={(e) => setSpecialItem(item.key, { type: e.target.value })}
+                          value={item.type}
+                          onChange={(e) => setSpecialItem(item.key, { type: e.target.value, start: '', end: '', replaceBreaks: false })}
                         >
+                          <option value="unknown" disabled>종류 선택</option>
                           {SPECIAL_CHOICES.map((choice) => (
                             <option key={choice.value} value={choice.value}>{choice.label}</option>
                           ))}
@@ -384,6 +403,12 @@ export default function ConfirmForm({
                         <button type="button" className="special-remove" onClick={() => addSpecialDate(item.key)}>날짜 추가</button>
                       </div>
 
+                      {item.type === 'check_in' || item.type === 'check_out' ? (
+                        <label className="special-edit-row">
+                          {SPECIAL_TYPE_LABELS[item.type]} 시각
+                          <input type="time" value={item.start || ''} onChange={(e) => setSpecialItem(item.key, { start: e.target.value })} />
+                        </label>
+                      ) : null}
                       {item.type === 'away' ? (
                         <div className="special-edit-row">
                           <span>나가는 시각</span>
