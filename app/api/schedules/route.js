@@ -7,6 +7,7 @@ import { getKstDateString } from '../../../lib/date';
 import { loadScheduleCohortContext, planScheduleDates, describeBlockedDates, getCohortForDate } from '../../../lib/scheduleCohort';
 import { getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
 import { resolveScheduleForDate } from '../../../lib/defaultSchedule';
+import { updateSurveyBreakLines } from '../../../lib/scheduleNoteReason';
 
 export const dynamic = 'force-dynamic';
 
@@ -149,7 +150,7 @@ async function upsertScheduleForDate(supabase, body, date, absence = {}) {
     planned_check_out: body.plannedCheckOut || '22:00',
     parent_confirmed: Boolean(body.parentConfirmed),
     confirmation_note: body.confirmationNote || null,
-    schedule_note: body.scheduleNote || null,
+    schedule_note: updateSurveyBreakLines(body.scheduleNote || null, { breaks: body.breaks || [] }),
   };
   // planned_absent 컬럼(마이그레이션)이 적용된 경우에만 결석 필드를 기록합니다.
   if (absence.absenceSupported) {
@@ -179,7 +180,7 @@ async function replaceBreaksForSchedule(supabase, scheduleId, breaks) {
       schedule_id: scheduleId,
       leave_start: item.leaveStart,
       return_time: item.returnTime || null,
-      reason: item.reason || '기타',
+      reason: item.reason ?? '기타',
       reason_detail: item.reasonDetail || null,
       break_note: item.breakNote || null,
     }));
@@ -305,12 +306,19 @@ async function saveScopedEvent(supabase, request, body) {
       payload.planned_check_out = body.plannedCheckOut || payload.planned_check_out;
       payload.parent_confirmed = Boolean(body.parentConfirmed);
       payload.confirmation_note = body.confirmationNote || null;
-      payload.schedule_note = body.scheduleNote || null;
+      payload.schedule_note = updateSurveyBreakLines(body.scheduleNote || null, {
+        checkIn: payload.planned_check_in, checkOut: payload.planned_check_out,
+      });
+    } else if (scope === 'break') {
+      payload.schedule_note = updateSurveyBreakLines(payload.schedule_note, { breaks: body.breaks || [] });
     } else if (scope === 'absent') {
       // v41-132: plannedAbsent=false 로 오면 해당 날짜의 결석 처리를 해제합니다.
       const clearing = body.plannedAbsent === false;
       payload.planned_absent = !clearing;
       payload.absent_reason = clearing ? null : (body.absentReason || null);
+      if (payload.schedule_note?.startsWith('[결석] ') && !payload.schedule_note.includes('\n')) {
+        payload.schedule_note = payload.absent_reason ? '[결석] ' + payload.absent_reason : null;
+      }
     }
 
     const { data: schedule, error: scheduleError } = await supabase

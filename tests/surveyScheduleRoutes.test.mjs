@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import * as scheduleImport from '../lib/scheduleImport.js';
+import * as scheduleNoteReason from '../lib/scheduleNoteReason.js';
 import * as surveyScheduleSave from '../lib/surveyScheduleSave.js';
 import * as scheduleTextParse from '../lib/scheduleTextParse.js';
 import * as specialScheduleParse from '../lib/specialScheduleParse.js';
@@ -70,7 +71,7 @@ async function fixture({denied=false}={}) {
     };
     return api;
   }};
-  const dependencies={scheduleImport,surveyScheduleSave,scheduleTextParse,specialScheduleParse,defaultSchedule,
+  const dependencies={scheduleImport,scheduleNoteReason,surveyScheduleSave,scheduleTextParse,specialScheduleParse,defaultSchedule,
     crypto:{default:{}},supabaseAdmin:{getSupabaseAdmin:()=>db},
     auth:{isAuthorized:()=>true,unauthorizedResponse:()=>null,requireTabPermission:()=>denied?new Response('',{status:403}):null,
       getAuthorizedUser:()=>({displayName:'테스트'})},
@@ -134,6 +135,31 @@ routeTest('학부모 확인 경로도 날짜별 등하원·정기 외출·휴무
   assert.deepEqual(summary(a),summary(b));
   assert.equal(b.breaks.size,2);
   assert(b.savedLink.applied_at);
+});
+routeTest('일괄 등록과 학부모 확인에서 사유와 빈칸을 동일하게 저장한다',async()=>{
+  const [row]=scheduleImport.buildWeeklyPatterns([['가상','10:30 등원 / 12:00~13:00 수학학원 / 14:00~15:00 외출 / 16:50 하원 영어학원',
+    '결석','기본 일정 준수','','','1/4 11:00 등원 / 학교수업, 1/11 16시 하원']],scheduleImport.guessColumnMapping(header),
+    {mon:weekday,tue:weekday,wed:weekday},period);
+  for(const route of ['schedule-import','schedule-confirm']){
+    const f=await fixture();
+    const confirmed=scheduleImport.confirmedDays(row.days);
+    f.savedLink.snapshot={days:confirmed,special:row.special.items};
+    const body=route==='schedule-import'
+      ? {...apply,entries:[{studentId:'s',days:confirmed,special:specialScheduleParse.buildSpecialOverrides(row.special.items,period)}]}
+      : {action:'apply',id:'token'};
+    const response=await f.invoke(route,body);
+    assert.equal(response.status,200,await response.text());
+    assert.equal(f.schedules.get('s|2027-01-04').schedule_note,'[등원] 학교수업\n[하원] 영어학원\n[외출 12:00~13:00] 수학학원');
+    assert.equal(f.schedules.get('s|2027-01-11').schedule_note,'[외출 12:00~13:00] 수학학원');
+    assert.equal(f.schedules.get('s|2027-01-05').schedule_note,null);
+    assert.equal(f.schedules.get('s|2027-01-05').absent_reason,null);
+    assert.equal(f.schedules.get('s|2027-01-13').schedule_note,null);
+    assert.equal(f.breaks.size,4);
+    for(const b of f.breaks.values()){
+      assert.equal(b.reason,'');
+      assert.equal(b.reason_detail,b.leave_start==='12:00'?'수학학원':null);
+    }
+  }
 });
 routeTest('권한이 없거나 중복 학생이면 쓰기 전에 차단한다',async()=>{
   for(const name of ['schedule-import','schedule-confirm']){

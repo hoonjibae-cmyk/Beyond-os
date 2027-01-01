@@ -200,16 +200,14 @@ export async function POST(request) {
           schedule_date: item.date,
           planned_check_in: item.checkIn || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckIn,
           planned_check_out: item.checkOut || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckOut,
-          schedule_note: String(
-            item.note || body.scheduleNote || (cohort ? `${cohort.name} 설문 응답 기준 자동 등록` : '설문 응답 기준 자동 등록'),
-          ).slice(0, 200),
+          schedule_note: item.note?.trim() || null,
           // v41-186: student_daily_schedules 에는 created_by 컬럼이 없습니다.
           // (v15 스키마에서 created_by 는 parent_notification_logs 쪽 컬럼입니다)
           // 누가 등록했는지는 아래 user_action_logs 에 남습니다.
         };
         if (absenceSupported) {
           payload.planned_absent = Boolean(item.absent);
-          payload.absent_reason = item.absent ? String(item.absentReason || '').slice(0, 100) || '설문 특별일정' : null;
+          payload.absent_reason = item.absent ? item.absentReason?.trim() || null : null;
         }
         payloads.push(payload);
         breaksByKey.set(scheduleKey(payload), item.absent ? [] : (item.breaks || []));

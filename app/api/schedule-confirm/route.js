@@ -17,6 +17,7 @@ import { getKstDateString } from '../../../lib/date';
 import { DAY_KEYS, DAY_LABELS, expandPatternToDates, applySpecialToDates, normalizeSurveyDay } from '../../../lib/scheduleImport';
 import { saveSurveyRows, saveSurveyBreaks, scheduleKey } from '../../../lib/surveyScheduleSave';
 import { validClock } from '../../../lib/scheduleTextParse';
+import { shiftNoteOnly, resolveAbsenceReasons } from '../../../lib/scheduleNoteReason';
 import { buildSpecialOverrides, isRealDate, SPECIAL_TYPE_LABELS } from '../../../lib/specialScheduleParse';
 import { normalizeCohort } from '../../../lib/cohorts';
 import { getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
@@ -148,7 +149,7 @@ function breakListOf(rows = []) {
     .map((item) => ({
       start: clockOf(item.leave_start),
       end: clockOf(item.return_time),
-      reason: [item.reason, item.reason_detail].filter(Boolean).join(' · ').slice(0, 60),
+      reason: [item.reason, item.reason_detail].filter(Boolean).join(' · ').slice(0, 100),
     }))
     .filter((item) => item.start)
     .sort((a, b) => a.start.localeCompare(b.start));
@@ -159,17 +160,7 @@ function signatureOf(entry) {
   // ('수학학원' 때문에 빠지는 수요일과 '가족 일정'으로 빠진 하루는 같은 것이 아닙니다)
   if (entry.absent) return `ABSENT|${String(entry.absentReason || '').trim()}`;
   const breaks = entry.breaks.map((item) => `${item.start}-${item.end}-${item.reason}`).join(',');
-  return `${entry.checkIn}|${entry.checkOut}|${breaks}`;
-}
-
-// v41-196: 일정 메모에는 사람이 적은 사유('타학원', '수학과외')와
-// 등록 출처('비욘드2기 설문 응답 기준 자동 등록')가 섞여 있습니다.
-// 사유로 보여줄 수 있는 것만 남깁니다. (화면 쪽 formatAbsenceLabel 과 같은 기준)
-const AUTO_NOTE_PATTERN = /(자동\s*등록|일괄\s*생성|기본\s*시간표|학부모\s*확인\s*시간표|설문\s*응답)/;
-function reasonNoteOf(value) {
-  const note = String(value || '').trim();
-  if (!note || AUTO_NOTE_PATTERN.test(note)) return '';
-  return note.slice(0, 60);
+  return `${entry.checkIn}|${entry.checkOut}|${breaks}|${entry.note || ''}`;
 }
 
 function buildRoutineForStudent(dayEntries) {
@@ -237,8 +228,9 @@ function splitExceptions(exceptions) {
       absentByReason.get(reason).push(item.date);
       continue;
     }
-    for (const [type, start] of [['check_in', item.checkIn], ['check_out', item.checkOut]]) {
-      away.push({ type, dates: [item.date], start, reason: item.note || '', replaceBreaks: true });
+    const reasons = resolveAbsenceReasons(item.note, { lateIn: true, earlyOut: true });
+    for (const [type, start, reason] of [['check_in', item.checkIn, reasons.in], ['check_out', item.checkOut, reasons.out]]) {
+      away.push({ type, dates: [item.date], start, reason, replaceBreaks: true });
     }
     customLines.push(
       `${item.date} 등하원 ${item.checkIn}~${item.checkOut}`
@@ -251,7 +243,7 @@ function splitExceptions(exceptions) {
 
   const special = [];
   for (const [reason, dates] of absentByReason) {
-    special.push({ type: 'absent', dates, start: '', end: '', reason: reason || '결석' });
+    special.push({ type: 'absent', dates, start: '', end: '', reason });
   }
   special.push(...away);
   return { special, customLines };
@@ -319,7 +311,7 @@ async function buildRoutineFromSaved(supabase, body) {
       checkIn: clockOf(row.planned_check_in),
       checkOut: clockOf(row.planned_check_out),
       breaks: breakListOf(breaksBySchedule[row.id] || []),
-      note: reasonNoteOf(row.schedule_note),
+      note: shiftNoteOnly(row.schedule_note).slice(0, 240),
     };
     const bucket = byStudent.get(key);
     if (!bucket[dayKey]) bucket[dayKey] = [];
@@ -596,16 +588,13 @@ export async function POST(request) {
           schedule_date: item.date,
           planned_check_in: item.checkIn || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckIn,
           planned_check_out: item.checkOut || resolveScheduleForDate(scheduleConfig, item.date).plannedCheckOut,
-          // v41-199: 학부모가 확인해 준 사유(타학원 등)가 있으면 그것을 일정 메모로 남깁니다.
-          // '학부모 확인 시간표'는 등록 출처일 뿐이라 사유 자리를 차지하면
-          // 다음에 시간표 이미지를 뽑을 때 늦은 등원 사유가 다시 비어 버립니다.
-          schedule_note: String(item.note || '').trim().slice(0, 100) || '학부모 확인 시간표',
+          schedule_note: item.note?.trim() || null,
           // v41-186: student_daily_schedules 에는 created_by 컬럼이 없습니다.
           // 반영한 사람은 아래 user_action_logs 와 schedule_confirmations.applied_by 에 남습니다.
         };
         if (absenceSupported) {
           payload.planned_absent = Boolean(item.absent);
-          payload.absent_reason = item.absent ? String(item.absentReason || '').slice(0, 100) || '학부모 확인 특별일정' : null;
+          payload.absent_reason = item.absent ? item.absentReason?.trim() || null : null;
         }
         return payload;
       });

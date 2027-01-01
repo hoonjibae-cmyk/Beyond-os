@@ -5666,7 +5666,7 @@ export default function Page() {
       breaks: (scheduleBreaksBySchedule[schedule.id] || []).map((item) => ({
         leaveStart: item.leave_start?.slice(0, 5) || '',
         returnTime: item.return_time?.slice(0, 5) || '',
-        reason: item.reason || '기타',
+        reason: item.reason ?? '기타',
         reasonDetail: item.reason_detail || '',
         breakNote: item.break_note || '',
       })),
@@ -7928,7 +7928,7 @@ function ActivitySchedulePopup({ popup, setPopup, savePopup, updateBreak, addBre
                     <div className="time-grid">
                       <div className="field"><label>외출 시작</label><TimeSelect value={item.leaveStart} onChange={(value) => updateBreak(index, 'leaveStart', value)} /></div>
                       <div className="field"><label>복귀 예정</label><TimeSelect value={item.returnTime} onChange={(value) => updateBreak(index, 'returnTime', value)} /></div>
-                      <div className="field"><label>외출 사유</label><select value={item.reason} onChange={(e) => updateBreak(index, 'reason', e.target.value)}>{BREAK_REASON_OPTIONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
+                      <div className="field"><label>외출 사유</label><select value={item.reason} onChange={(e) => updateBreak(index, 'reason', e.target.value)}><option value=""></option>{BREAK_REASON_OPTIONS.map((reason) => <option key={reason}>{reason}</option>)}</select></div>
                       <div className="field"><label>상세 사유</label><input value={item.reasonDetail} onChange={(e) => updateBreak(index, 'reasonDetail', e.target.value)} placeholder="예: 고수학 특강" /></div>
                     </div>
                     <div className="field"><label>외출 메모</label><input value={item.breakNote} onChange={(e) => updateBreak(index, 'breakNote', e.target.value)} placeholder="예: 학부모 확인 완료" /></div>
@@ -11902,7 +11902,7 @@ function ScheduleImportTab({ students = [], apiFetch, setMessage, survey, setSur
               {duplicateCount > 0 ? ` · 중복 제출 ${duplicateCount}건 제외 (최신 응답 사용)` : ''}
             </span>
             <div className={reviewCount ? 'schedule-import-notice warn' : 'schedule-import-notice'}>
-              학원 시간은 외출로 잡고, 마감까지 이어지면 처음 나가는 시각을 하원으로 봅니다.
+              학원 시간은 외출로 잡고, 마감까지 이어지면 처음 나가는 시각을 하원으로 봅니다. 설문에 적힌 사유만 일정 메모에 남깁니다.
               {' '}확인 필요로 표시된 요일과 날짜는 등록에서 제외합니다. 원문을 펼쳐 수정하면 미리보기가 바뀝니다.
             </div>
 
@@ -13321,7 +13321,7 @@ function SchedulesTab(props) {
   function openActivityPopup(schedule) {
     const student = schedule.students;
     const dayDefaults = resolveForDate(schedule.schedule_date);
-    const breaks = getBreaks(schedule).map((item) => ({ leaveStart: item.leave_start?.slice(0, 5) || '', returnTime: item.return_time?.slice(0, 5) || '', reason: item.reason || '기타', reasonDetail: item.reason_detail || '', breakNote: item.break_note || '' }));
+    const breaks = getBreaks(schedule).map((item) => ({ leaveStart: item.leave_start?.slice(0, 5) || '', returnTime: item.return_time?.slice(0, 5) || '', reason: item.reason ?? '기타', reasonDetail: item.reason_detail || '', breakNote: item.break_note || '' }));
     setActivityPopup({ step: 'type', eventType: null, repeatMode: 'none', repeatWeekdays: [], repeatUntil: schedule.schedule_date, studentId: schedule.student_id, studentName: student?.name || '학생', studentInfo: [student?.school, student?.grade].filter(Boolean).join(' '), scheduleDate: schedule.schedule_date, plannedCheckIn: normalizeTime(schedule.planned_check_in) || dayDefaults.plannedCheckIn, plannedCheckOut: normalizeTime(schedule.planned_check_out) || dayDefaults.plannedCheckOut, parentConfirmed: Boolean(schedule.parent_confirmed), confirmationNote: schedule.confirmation_note || '', scheduleNote: schedule.schedule_note || '', breaks, plannedAbsent: Boolean(schedule.planned_absent), absentReason: schedule.absent_reason || '' });
   }
   function renderDayTimeline(date, student) {
