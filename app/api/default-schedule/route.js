@@ -1,3 +1,4 @@
+import { rollbackPlannedAbsentSession } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { runInChunks } from '../../../lib/supabaseChunk';
 import { isAuthorized, unauthorizedResponse, requireTabPermission } from '../../../lib/auth';
@@ -100,18 +101,7 @@ async function clearSchedulesOnClosedDates(supabase, { previousValue, cohortId }
   // 그 시간표를 근거로 만들어진 '[예약결석]' 세션도 함께 정리합니다.
   for (const row of rows) {
     if (row.planned_absent === false) continue;
-    const { data: session } = await supabase
-      .from('daily_sessions')
-      .select('id, seat_status, check_in_at, attendance_memo')
-      .eq('student_id', row.student_id)
-      .eq('session_date', row.schedule_date)
-      .maybeSingle();
-    if (!session) continue;
-    if (session.seat_status === 'absent'
-      && !session.check_in_at
-      && String(session.attendance_memo || '').startsWith('[예약결석]')) {
-      await supabase.from('daily_sessions').delete().eq('id', session.id);
-    }
+    await rollbackPlannedAbsentSession(supabase, { studentId: row.student_id, date: row.schedule_date });
   }
 
   return { dates: targetDates, deleted: ids.length };

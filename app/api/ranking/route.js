@@ -1,11 +1,11 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { selectInChunks } from '../../../lib/supabaseChunk';
-import { isAuthorized, unauthorizedResponse } from '../../../lib/auth';
+import { requireTabPermission } from '../../../lib/auth';
 import { getKstDateString, diffMinutes } from '../../../lib/date';
 import { calculateScheduledPureStudyMinutes } from '../../../lib/studyTime';
 import { getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
 import { resolveScheduleForDate } from '../../../lib/defaultSchedule';
-import { loadCohortContext, resolveStudentCohortRange, sortCohorts, isUsableCohort } from '../../../lib/cohorts';
+import { loadCohortContext, sortCohorts, isUsableCohort } from '../../../lib/cohorts';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,7 @@ function broadcastRanges(today) {
   };
 }
 
-// 한 달치 출결만 한 번 읽습니다. 36석 × 30일은 기본 응답 상한(1,000행)을 넘을 수 있습니다.
+// 선택 기간의 출결을 한 번만 읽습니다. 36석 × 30일은 기본 응답 상한(1,000행)을 넘을 수 있습니다.
 async function readSessions(supabase, start, end) {
   const rows = [];
   const pageSize = 1000;
@@ -39,8 +39,76 @@ async function readSessions(supabase, start, end) {
   }
 }
 
+// 랭킹 전용 설정입니다. 다른 화면의 기수 기본값과 출결 원본은 변경하지 않습니다.
+function rankingKey(cohortId) {
+  return 'ranking_cohort:' + cohortId;
+}
+
+function findScope(context, id) {
+  const cohorts = sortCohorts(context.cohorts.filter(isUsableCohort));
+  const cohort = cohorts.find(item => String(item.id) === id);
+  if (!cohort) return null;
+  const previous = cohorts.filter(item => item.startDate < cohort.startDate).at(-1);
+  return { cohort, previous };
+}
+
+async function readRankingPolicy(db, context, { cohort, previous }) {
+  const { data, error } = await db.from('system_settings').select('setting_value')
+    .eq('setting_key', rankingKey(cohort.id)).maybeSingle();
+  if (error) throw error;
+  const saved = data?.setting_value;
+  // 명단이나 기수 순서가 바뀌어도 다른 기수의 기록으로 조용히 바꿔 넣지 않습니다.
+  const stale = saved?.mode === 'continue' && (!previous || saved.previousId !== previous.id);
+  const inherit = !data;
+  const carry = Boolean(previous && !stale &&
+    (inherit ? context.settings.separateAcrossCohorts === false : saved?.mode === 'continue'));
+  return {
+    mode: carry ? 'continue' : 'reset',
+    separateAcrossCohorts: !carry,
+    inherit, stale,
+    previous: previous ? { id: previous.id, name: previous.name, startDate: previous.startDate, endDate: previous.endDate } : null,
+    start: carry ? previous.startDate : cohort.startDate,
+    end: cohort.endDate,
+  };
+}
+
+export async function POST(request) {
+  const denied = requireTabPermission(request, 'ranking');
+  if (denied) return denied;
+  const body = await request.json().catch(() => null);
+  const id = String(body?.cohortId || '').trim();
+  const headerId = request.headers.get('x-beyond-cohort-id');
+  if (!id || !['reset', 'continue'].includes(body?.mode)) {
+    return Response.json({ error: '기수와 랭킹 집계 방식을 확인해 주세요.' }, { status: 400 });
+  }
+  if (headerId && headerId !== id) {
+    return Response.json({ error: '선택한 기수가 바뀌었습니다. 랭킹을 다시 조회해 주세요.' }, { status: 409 });
+  }
+  try {
+    const db = getSupabaseAdmin();
+    const context = await loadCohortContext(db);
+    if (context.available === false) return Response.json({ error: '기수 정보를 불러올 수 없습니다.' }, { status: 503 });
+    const scope = findScope(context, id);
+    if (!scope) return Response.json({ error: '해당 기수를 찾지 못했습니다.' }, { status: 404 });
+    const carry = body.mode === 'continue';
+    if (carry && (!scope.previous || body.previousId !== scope.previous.id)) {
+      return Response.json({ error: '직전 기수가 없거나 변경되었습니다. 랭킹을 다시 조회해 주세요.' }, { status: 409 });
+    }
+    const { error } = await db.from('system_settings').upsert({
+      setting_key: rankingKey(id),
+      setting_value: { mode: body.mode, previousId: carry ? scope.previous.id : null },
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'setting_key' });
+    if (error) throw error;
+    return Response.json({ ok: true, cohortId: id, mode: body.mode });
+  } catch {
+    return Response.json({ error: '랭킹 집계 방식을 저장하지 못했습니다. 다시 시도해 주세요.' }, { status: 500 });
+  }
+}
+
 export async function GET(request) {
-  if (!isAuthorized(request)) return unauthorizedResponse();
+  const denied = requireTabPermission(request, 'ranking');
+  if (denied) return denied;
 
   try {
     const supabase = getSupabaseAdmin();
@@ -53,66 +121,22 @@ export async function GET(request) {
     const ranges = broadcast ? broadcastRanges(today) : null;
     const requestedCohortId = String(searchParams.get('cohortId') || '').trim();
 
-    // v41-148: 기수를 지정하면 그 기수의 기간·명단으로 랭킹을 분리합니다.
-    // '연속' 정책일 때는 두 기수를 모두 수강한 학생만 이전 기수부터 이어서 집계하므로,
-    // 학생마다 집계 구간이 달라질 수 있어 아래에서 학생별로 판정합니다.
-    let cohortContext = null;
-    let cohort = null;
-    let cohortWarning = '';
-    if (requestedCohortId) {
-      cohortContext = await loadCohortContext(supabase);
-      cohortWarning = cohortContext.warning;
-      cohort = sortCohorts(cohortContext.cohorts).find((item) => String(item.id) === requestedCohortId) || null;
-      if (cohort && !isUsableCohort(cohort)) cohort = null;
-      if (broadcast && !cohort) {
-        // 게시용에서는 선택한 기수 조회 실패 시 다른 기수 명단을 노출하지 않습니다.
-        return Response.json({ error: '선택한 기수의 명단을 불러오지 못했습니다.' }, { status: 503 });
-      }
-      if (requestedCohortId && !cohort && !cohortWarning) {
-        cohortWarning = '선택한 기수를 찾지 못해 전체 기간으로 조회했습니다.';
-      }
+    const context = requestedCohortId ? await loadCohortContext(supabase) : null;
+    const scope = context ? findScope(context, requestedCohortId) : null;
+    if (requestedCohortId && !scope) {
+      return Response.json({ error: '선택한 기수의 명단을 불러오지 못했습니다.' }, { status: 503 });
     }
+    const cohort = scope?.cohort || null;
+    const policy = scope ? await readRankingPolicy(supabase, context, scope) : null;
+    const rosterSet = cohort ? (context.rosterByCohort[cohort.id] || new Set()) : null;
+    const previous = policy?.mode === 'continue' ? policy.previous : null;
+    const previousRoster = previous ? context.rosterByCohort[previous.id] : null;
 
-    const rosterSet = cohort ? (cohortContext.rosterByCohort[String(cohort.id)] || new Set()) : null;
-
-    // 학생별 집계 구간을 미리 계산합니다. (분리 정책이면 모두 동일)
-    const rangeByStudent = {};
-    const requestedStart = ranges?.month.start || searchParams.get('start') || today;
-    const requestedEnd = ranges?.month.end || searchParams.get('end') || today;
-    // v41-171: keepRange=1 이면 기수는 '명단을 좁히는 용도'로만 쓰고,
-    // 집계 기간은 화면에서 고른 시작일~종료일을 그대로 씁니다.
-    // (기수를 고르면 기간이 기수 전체로 덮여, 오늘/이번 주 같은 기간 선택이 먹히지 않았습니다)
-    const keepRange = broadcast || searchParams.get('keepRange') === '1';
-    let start = requestedStart;
-    let end = requestedEnd;
-    if (cohort) {
-      let minStart = cohort.startDate;
-      for (const studentId of rosterSet) {
-        const range = resolveStudentCohortRange(
-          cohort,
-          cohortContext.cohorts,
-          cohortContext.cohortIdsByStudent[String(studentId)] || new Set(),
-          cohortContext.settings,
-        );
-        if (!range) continue;
-        rangeByStudent[String(studentId)] = range;
-        if (range.start < minStart) minStart = range.start;
-      }
-      if (keepRange) {
-        // 학생별 기수 구간과 요청 기간이 겹치는 부분만 집계합니다.
-        for (const key of Object.keys(rangeByStudent)) {
-          const range = rangeByStudent[key];
-          rangeByStudent[key] = {
-            start: range.start > requestedStart ? range.start : requestedStart,
-            end: range.end < requestedEnd ? range.end : requestedEnd,
-          };
-        }
-      } else {
-        // 조회는 가장 넓은 구간으로 한 번만 하고, 합산할 때 학생별 구간으로 거릅니다.
-        start = minStart;
-        end = cohort.endDate;
-      }
-    }
+    // 직접 고른 날짜와 TV의 어제·최근 7일·30일은 유지합니다. 기수 누적만 전체 기간을 조회합니다.
+    const fullCohort = cohort && !broadcast && searchParams.get('keepRange') !== '1';
+    const start = fullCohort ? policy.start : ranges?.month.start || searchParams.get('start') || today;
+    const end = fullCohort ? policy.end : ranges?.month.end || searchParams.get('end') || today;
+    if (start > end) return Response.json({ error: '시작일과 종료일을 확인해 주세요.' }, { status: 400 });
 
     const [allSessions, { data: activeStudents, error: studentsError }] = await Promise.all([
       readSessions(supabase, start, end),
@@ -123,10 +147,16 @@ export async function GET(request) {
     if (studentsError) throw studentsError;
     const roster = (activeStudents || []).filter((student) => !rosterSet || rosterSet.has(String(student.id)));
     const activeIds = new Set(roster.map((student) => student.id));
-    const sessions = allSessions.filter((session) => {
-      if (!activeIds.has(session.student_id)) return false;
-      const range = rangeByStudent[session.student_id];
-      return !range || (session.session_date >= range.start && session.session_date <= range.end);
+    // 같은 학생 ID가 두 명단에 있을 때만 직전 기수 날짜를 포함합니다.
+    // 공백기 기록과 건너뛴 기수는 제외하고 기간이 겹쳐도 한 세션은 한 번만 셉니다.
+    const continued = new Set();
+    const sessions = allSessions.filter(({ student_id: id, session_date: date }) => {
+      if (!activeIds.has(id)) return false;
+      if (!cohort || (date >= cohort.startDate && date <= cohort.endDate)) return true;
+      if (!previous || date < previous.startDate || date > previous.endDate || date >= cohort.startDate) return false;
+      if (!previousRoster?.has(String(id))) return false;
+      continued.add(id);
+      return true;
     });
     const sessionIds = sessions.map((session) => session.id);
 
@@ -174,7 +204,7 @@ export async function GET(request) {
         row.attendanceDays += session.check_in_at ? 1 : 0;
         row.totalStudyMinutes += minutes;
         if (broadcast) continue;
-        if (rangeByStudent[session.student_id]?.continued) row.continuedFromPreviousCohort = true;
+        if (continued.has(session.student_id)) row.continuedFromPreviousCohort = true;
         row.needsAttentionCount += session.seat_status === 'needs_attention' ? 1 : 0;
         row.absentCount += session.seat_status === 'absent' ? 1 : 0;
         row.awayCount += sessionEvents.filter((event) => event.event_type === 'away').length;
@@ -194,8 +224,8 @@ export async function GET(request) {
     return Response.json({
       ...(broadcast ? { periods: results } : results.admin),
       cohort: cohort ? { id: cohort.id, name: cohort.name, startDate: cohort.startDate, endDate: cohort.endDate } : null,
-      cohortPolicy: cohortContext ? cohortContext.settings : null,
-      warning: cohortWarning || undefined,
+      cohortPolicy: broadcast && policy ? { mode: policy.mode } : policy,
+      warning: policy?.stale ? '직전 기수가 변경되어 이번 기수만 표시합니다. 집계 방식을 다시 선택해 주세요.' : undefined,
     });
   } catch (error) {
     return Response.json({ error: error.message || 'Unknown error' }, { status: 500 });

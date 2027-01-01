@@ -9,6 +9,7 @@
 
 import crypto from 'crypto';
 import { runInChunks, selectInChunks } from '../../../lib/supabaseChunk';
+import { plannedAbsenceNotice } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { isAuthorized, unauthorizedResponse, requireTabPermission, getAuthorizedUser } from '../../../lib/auth';
 import { writeUserActionLog } from '../../../lib/actionLog';
@@ -630,6 +631,8 @@ export async function POST(request) {
         if (error) throw error;
       }
 
+      const absenceNotice = await plannedAbsenceNotice(supabase, payloads);
+
       // 외출도 함께 반영합니다.
       try {
         const { data: scheduleRows } = await supabase
@@ -689,6 +692,7 @@ export async function POST(request) {
         ok: true,
         row: updated,
         message: `${dates.length}일치 시간표에 반영했습니다.${absentDays ? ` (특별일정 결석 ${absentDays}일 포함)` : ''}`
+          + absenceNotice
           + `${overrides.startFrom ? ` 등원 시작일 ${overrides.startFrom} 이전은 제외했습니다.` : ''}`,
       });
     }

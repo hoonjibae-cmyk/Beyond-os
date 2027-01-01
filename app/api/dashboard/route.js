@@ -1,3 +1,4 @@
+import { plannedOnly } from '../../../lib/plannedAbsenceSessions';
 import { getSupabaseAdmin, getSupabaseEnv } from '../../../lib/supabaseAdmin';
 import { isAuthorized, unauthorizedResponse } from '../../../lib/auth';
 import { getKstDateString } from '../../../lib/date';
@@ -212,8 +213,11 @@ export async function GET(request) {
         }).map((session) => session.id);
 
         if (removeIds.length) {
-          await supabase.from('daily_sessions').delete().in('id', removeIds);
-          const removeSet = new Set(removeIds);
+          const { data: removed, error } = await plannedOnly(
+            supabase.from('daily_sessions').delete().in('id', removeIds)
+          ).select('id');
+          if (error) throw error;
+          const removeSet = new Set((removed || []).map(row => row.id));
           sessions = (sessions || []).filter((s) => !removeSet.has(s.id));
         }
       }
