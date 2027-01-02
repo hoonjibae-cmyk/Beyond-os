@@ -7,6 +7,8 @@ import { mentorCanTeach } from '../lib/mentoringPlan';
 import RankingCohortPolicy from './components/RankingCohortPolicy';
 import { splitStudentSurvey } from '../lib/surveyGrades';
 
+import PatrolDialog from './components/PatrolDialog';
+import { patrolSeatKey, patrolSelection } from '../lib/patrolSelection';
 import ResponsiveSeatMap, { SeatMapWorkspace } from './components/ResponsiveSeatMap';
 import { getCohortStartSeatWarnings } from '../lib/cohorts';
 import UpcomingEnrollment from './components/UpcomingEnrollment';
@@ -8225,7 +8227,8 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
   const [seatFilter, setSeatFilter] = useState('all');
   const [seatSearch, setSeatSearch] = useState('');
   const [quickMode, setQuickMode] = useState(false);
-  const [selectedQuickSeats, setSelectedQuickSeats] = useState([]);
+  const [selectedQuickKeys, setSelectedQuickKeys] = useState(() => new Set());
+  const [showAllPatrol, setShowAllPatrol] = useState(false);
   const [quickSubject, setQuickSubject] = useState('수학');
   const [quickStudyStatus, setQuickStudyStatus] = useState('문제풀이');
   const [quickStudyContent, setQuickStudyContent] = useState('');
@@ -8573,10 +8576,6 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
     return '';
   }
 
-  function isQuickEligible(row) {
-    return Boolean(row?.session?.id && row?.session?.student_id && row.status === 'occupied');
-  }
-
   const seatRows = (seatsForDisplay || []).map(getSeatDisplay).sort((a, b) => Number(a.seat.seat_no) - Number(b.seat.seat_no));
 
   const outsideCohortSeats = getCohortStartSeatWarnings(
@@ -8870,13 +8869,12 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
   }
 
   const visibleRows = seatRows.filter(matchesFilter);
-  const quickEligibleRows = visibleRows.filter(isQuickEligible);
+  const patrolFiltered = !showAllPatrol && Boolean(normalizedSearch || seatFilter !== 'all');
+  const { eligible: quickEligibleRows, selected: selectedQuickRows } = patrolSelection(
+    patrolFiltered ? visibleRows : seatRows, selectedQuickKeys
+  );
   const missingStudyRows = quickEligibleRows.filter((row) => isCurrentPeriodStudyMissing(row));
   const missingStudySelectLabel = currentStudyPeriod ? `${currentStudyPeriod.label} 미입력 ${missingStudyRows.length}명 선택` : `미입력 ${missingStudyRows.length}명 선택`;
-  const selectedQuickSeatSet = new Set(selectedQuickSeats.map(Number));
-  const selectedQuickRows = seatRows.filter((row) => selectedQuickSeatSet.has(Number(row.seat.seat_no)) && isQuickEligible(row));
-  const selectedQuickCount = selectedQuickRows.length;
-
   const filterButtons = [
     ['all', '전체', seatRows.length],
     ['occupied', '입실', statusCounts.occupied || 0],
@@ -8892,34 +8890,28 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
   const topSubjectStats = Object.entries(subjectCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko'));
 
   function toggleQuickMode() {
-    const next = !quickMode;
-    setQuickMode(next);
-    setQuickNotice(next ? '순찰 모드가 켜졌습니다. 입실 좌석을 여러 개 선택한 뒤 일괄 저장하세요.' : '순찰 모드가 꺼졌습니다.');
-    if (!next) setSelectedQuickSeats([]);
+    if (quickSaving) return;
+    setQuickMode(!quickMode);
+    setShowAllPatrol(false);
+    setSelectedQuickKeys(new Set());
+    setQuickNotice('');
   }
 
   function toggleQuickSeat(row) {
-    if (!isQuickEligible(row)) {
-      selectSeat(row.seat.seat_no);
-      return;
-    }
-    setSelectedQuickSeats((prev) => {
-      const seatNo = Number(row.seat.seat_no);
-      return prev.map(Number).includes(seatNo) ? prev.filter((item) => Number(item) !== seatNo) : [...prev, seatNo];
+    const key = patrolSeatKey(row);
+    if (!key || quickSaving) return;
+    setQuickNotice('');
+    setSelectedQuickKeys(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
     });
   }
 
-  function handleSeatClick(row) {
-    if (quickMode) {
-      toggleQuickSeat(row);
-      return;
-    }
-    selectSeat(row.seat.seat_no);
-  }
-
   function selectQuickRows(rows) {
-    const seatNos = rows.filter(isQuickEligible).map((row) => Number(row.seat.seat_no));
-    setSelectedQuickSeats(Array.from(new Set(seatNos)).sort((a, b) => a - b));
+    setQuickNotice('');
+    setSelectedQuickKeys(new Set(rows.map(patrolSeatKey).filter(Boolean)));
   }
 
   function applyRecentCombo(combo) {
@@ -8974,7 +8966,7 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
         });
       }
       rememberQuickCombo();
-      setSelectedQuickSeats([]);
+      setSelectedQuickKeys(new Set());
       // v41-173: 저장한 학습 내용이 남아 있어 다음 학생 순찰 때마다 지워야 했습니다.
       // 과목·학습 상태는 이어서 쓰는 값이라 그대로 두고, 학생마다 다른 학습 내용만 비웁니다.
       // (방금 저장한 조합은 아래 [최근 입력값]에서 다시 불러올 수 있습니다)
@@ -9018,6 +9010,42 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
     .map(([id, item]) => ({ id, ...(item || {}) }))
     .sort((a, b) => new Date(b.dismissedAt || 0) - new Date(a.dismissedAt || 0))
     .slice(0, 5);
+
+  function renderSeatMap(patrol) {
+    return (
+      <ResponsiveSeatMap mode={patrol ? 'patrol' : 'dashboard'} width={775} height={600} canvasClassName={`seat-map seat-map-v4111 seat-map-v4112 ${patrol ? 'quick-mode' : ''}`}>
+          <div className="zone-label">FOCUS ROOM · 26 SEATS</div>
+          {seatRows.map((row) => {
+            const { seat, student, status } = row;
+            const isFilteredOut = (!patrol || patrolFiltered) && !matchesFilter(row);
+            const isMissingStudy = isCurrentPeriodStudyMissing(row);
+            const urgent = getUrgentAttention(row);
+            const mentorCue = getMentoringCue(row);
+            const mentoringStatusPriority = ['needs_attention', 'absent', 'out'].includes(status);
+            const mentoringHighlight = Boolean(mentorCue && !urgent && !mentoringStatusPriority);
+            const fillRoomTarget = getFillRoomTarget(row);
+            const isQuickSelected = patrol && selectedQuickKeys.has(patrolSeatKey(row));
+            const quickDisabled = patrol && (isFilteredOut || !patrolSeatKey(row));
+            return (
+              <button type="button" key={seat.seat_no}
+                aria-pressed={patrol && !quickDisabled ? isQuickSelected : undefined}
+                disabled={patrol && (quickSaving || quickDisabled)}
+                className={`seat ${!patrol && selectedSeatNo === seat.seat_no ? 'selected' : ''} ${status} ${isFilteredOut ? 'filtered-out' : ''} ${isMissingStudy ? 'study-missing' : ''} ${urgent ? 'priority-attention' : ''} ${mentoringHighlight ? 'mentoring-upcoming' : ''} ${mentorCue && mentoringStatusPriority ? 'mentoring-status-priority' : ''} ${fillRoomTarget && !urgent ? 'fill-room-target' : ''} ${isQuickSelected ? 'quick-selected' : ''} ${quickDisabled ? 'quick-disabled' : ''}`} style={{ left: (Number(seat.x) || 0) * 0.82, top: (Number(seat.y) || 0) * 0.9, width: seat.width, height: seat.height }} onClick={() => patrol ? toggleQuickSeat(row) : selectSeat(seat.seat_no)}>
+                {patrol && !quickDisabled ? <span className="quick-select-dot" aria-hidden="true">{isQuickSelected ? '✓' : '+'}</span> : null}
+                {urgent ? <span className="priority-attention-badge">확인</span> : null}
+                {/* v41-134: 전역 .muted 유틸(font-size !important)과 클래스명이 겹쳐 배지가 커지던 문제로 전용 클래스 사용 */}
+                {mentorCue ? <span className={`mentoring-seat-badge ${mentoringStatusPriority ? 'is-dimmed' : ''}`}>멘토링</span> : null}
+                {fillRoomTarget ? <span className="fill-room-badge" title={fillRoomTarget.label}>채움실</span> : null}
+                {isMissingStudy ? <span className="missing-study-badge" title={getCurrentPeriodMissingLabel()}>미입력</span> : null}
+                <div className="seat-topline"><span className="seat-no">{String(seat.seat_no).padStart(2, '0')}</span><i>{STATUS_LABELS[status]}</i></div>
+                {student?.name ? <div className="student-name">{student.name}</div> : <div className="student-name empty">미배정</div>}
+                <div className="seat-live-mini">{getSeatLearningLabel(row)}</div>
+              </button>
+            );
+          })}
+      </ResponsiveSeatMap>
+    );
+  }
 
   const selectedNavSession = selectedSeatNo ? sessionBySeat[selectedSeatNo] : null;
   const selectedNavSeat = selectedSeatNo ? seatsForDisplay.find((s) => Number(s.seat_no) === Number(selectedSeatNo)) : null;
@@ -9225,17 +9253,13 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
         );
       })() : null}
       <SeatMapWorkspace width={775} view={view}>
-      <div className={`patrol-shell ${quickMode ? 'is-patrol' : ''}`}>
-      <div className="patrol-topbar">
-        <strong>순찰 모드</strong>
-        <span>좌석을 눌러 선택하고, 아래에서 학습상태를 저장하세요.</span>
-        <button type="button" className="patrol-close" onClick={toggleQuickMode}>순찰 종료 ✕</button>
-      </div>
       <section className="map-shell dashboard-map-shell-v4111 dashboard-map-shell-v4112">
         <div className="map-head dashboard-map-head-v4111">
           <div>
-            <div className="brand">The Place 26</div>
-            <div className="map-subtitle">좌석을 클릭하면 우측 패널에서 출결·학습상태를 바로 조정할 수 있습니다.{quickMode ? ' 순찰 모드에서는 입실 좌석을 여러 개 선택합니다.' : ''}</div>
+            <div className="patrol-entry"><div className="brand">The Place 26</div>
+              <button type="button" className="secondary" aria-haspopup="dialog" onClick={toggleQuickMode}>순찰 시작</button>
+            </div>
+            <div className="map-subtitle">좌석을 클릭하면 우측 패널에서 출결·학습상태를 바로 조정할 수 있습니다.</div>
           </div>
           <div className="map-head-right">
             {selectedNavStudent?.id ? (
@@ -9284,37 +9308,8 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
           </div>
         ) : null}
 
-        {view === 'map' ? (
-          <ResponsiveSeatMap width={775} height={600} canvasClassName={`seat-map seat-map-v4111 seat-map-v4112 ${quickMode ? 'quick-mode' : ''}`}>
-              <div className="zone-label">FOCUS ROOM · 26 SEATS</div>
-              {seatRows.map((row) => {
-                const { seat, student, status } = row;
-                const isFilteredOut = !matchesFilter(row);
-                const isMissingStudy = isCurrentPeriodStudyMissing(row);
-                const urgent = getUrgentAttention(row);
-                const mentorCue = getMentoringCue(row);
-                const mentoringStatusPriority = ['needs_attention', 'absent', 'out'].includes(status);
-                const mentoringHighlight = Boolean(mentorCue && !urgent && !mentoringStatusPriority);
-                const fillRoomTarget = getFillRoomTarget(row);
-                const isQuickSelected = selectedQuickSeatSet.has(Number(seat.seat_no));
-                const quickDisabled = quickMode && !isQuickEligible(row);
-                return (
-                  <button key={seat.seat_no} className={`seat ${selectedSeatNo === seat.seat_no ? 'selected' : ''} ${status} ${isFilteredOut ? 'filtered-out' : ''} ${isMissingStudy ? 'study-missing' : ''} ${urgent ? 'priority-attention' : ''} ${mentoringHighlight ? 'mentoring-upcoming' : ''} ${mentorCue && mentoringStatusPriority ? 'mentoring-status-priority' : ''} ${fillRoomTarget && !urgent ? 'fill-room-target' : ''} ${isQuickSelected ? 'quick-selected' : ''} ${quickDisabled ? 'quick-disabled' : ''}`} style={{ left: (Number(seat.x) || 0) * 0.82, top: (Number(seat.y) || 0) * 0.9, width: seat.width, height: seat.height }} onClick={() => handleSeatClick(row)}>
-                    {quickMode && isQuickEligible(row) ? <span className="quick-select-dot">{isQuickSelected ? '✓' : '+'}</span> : null}
-                    {urgent ? <span className="priority-attention-badge">확인</span> : null}
-                    {/* v41-134: 전역 .muted 유틸(font-size !important)과 클래스명이 겹쳐 배지가 커지던 문제로 전용 클래스 사용 */}
-                    {mentorCue ? <span className={`mentoring-seat-badge ${mentoringStatusPriority ? 'is-dimmed' : ''}`}>멘토링</span> : null}
-                    {fillRoomTarget ? <span className="fill-room-badge" title={fillRoomTarget.label}>채움실</span> : null}
-                    {isMissingStudy ? <span className="missing-study-badge" title={getCurrentPeriodMissingLabel()}>미입력</span> : null}
-                    <div className="seat-topline"><span className="seat-no">{String(seat.seat_no).padStart(2, '0')}</span><i>{STATUS_LABELS[status]}</i></div>
-                    {student?.name ? <div className="student-name">{student.name}</div> : <div className="student-name empty">미배정</div>}
-                    <div className="seat-live-mini">{getSeatLearningLabel(row)}</div>
-                  </button>
-                );
-              })}
-          </ResponsiveSeatMap>
-        ) : (
-          <div className={`list-view seat-list-v4111 seat-list-v4112 ${quickMode ? 'quick-mode' : ''}`} style={{ display: 'grid' }}>
+        {view === 'map' ? renderSeatMap(false) : (
+          <div className="list-view seat-list-v4111 seat-list-v4112" style={{ display: 'grid' }}>
             {visibleRows.length ? visibleRows.map((row) => {
               const { seat, session, student, status } = row;
               const issue = getDashboardIssue(row);
@@ -9323,10 +9318,9 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
               const mentoringStatusPriority = ['needs_attention', 'absent', 'out'].includes(status);
               const mentoringHighlight = Boolean(mentorCue && !urgent && !mentoringStatusPriority);
               const fillRoomTarget = getFillRoomTarget(row);
-              const isQuickSelected = selectedQuickSeatSet.has(Number(seat.seat_no));
               return (
-                <button key={seat.seat_no} className={`list-card ${status} ${selectedSeatNo === seat.seat_no ? 'selected' : ''} ${isCurrentPeriodStudyMissing(row) ? 'study-missing' : ''} ${urgent ? 'priority-attention' : ''} ${mentoringHighlight ? 'mentoring-upcoming' : ''} ${mentorCue && mentoringStatusPriority ? 'mentoring-status-priority' : ''} ${fillRoomTarget && !urgent ? 'fill-room-target' : ''} ${isQuickSelected ? 'quick-selected' : ''}`} onClick={() => handleSeatClick(row)}>
-                  <div className="list-no">{quickMode && isQuickEligible(row) ? (isQuickSelected ? '✓' : '+') : String(seat.seat_no).padStart(2, '0')}</div>
+                <button key={seat.seat_no} className={`list-card ${status} ${selectedSeatNo === seat.seat_no ? 'selected' : ''} ${isCurrentPeriodStudyMissing(row) ? 'study-missing' : ''} ${urgent ? 'priority-attention' : ''} ${mentoringHighlight ? 'mentoring-upcoming' : ''} ${mentorCue && mentoringStatusPriority ? 'mentoring-status-priority' : ''} ${fillRoomTarget && !urgent ? 'fill-room-target' : ''}`} onClick={() => selectSeat(seat.seat_no)}>
+                  <div className="list-no">{String(seat.seat_no).padStart(2, '0')}</div>
                   <div className="list-main">
                     <strong>{student?.name || '미배정'}{fillRoomTarget ? <span className="fill-room-chip">채움실 대상</span> : null}</strong>
                     <span>{STATUS_LABELS[status]} · {getSeatLearningLabel(row)}</span>
@@ -9343,62 +9337,59 @@ function DashboardTab({ summary, view, seatsForDisplay, sessionBySeat, selectedS
           </div>
         )}
       </section>
-      <section className={`quick-patrol-console ${quickMode ? 'active' : ''}`}>
+      <section className="quick-patrol-console">
         <div className="quick-patrol-head">
           <div>
             <h3>순찰 퀵체크</h3>
-            <p>좌석 카드에서 여러 학생을 선택해 같은 과목/학습상태를 한 번에 저장합니다.</p>
+            <p>좌석표에서 입실한 학생을 여러 명 선택해 과목과 학습상태를 한 번에 저장합니다.</p>
           </div>
-          <button type="button" className={quickMode ? 'primary' : 'secondary'} onClick={toggleQuickMode}>{quickMode ? '순찰 모드 종료' : '순찰 모드 켜기'}</button>
+          <button type="button" className="secondary" aria-haspopup="dialog" onClick={toggleQuickMode}>순찰 모드 켜기</button>
         </div>
-        {quickMode ? (
-          <div className="quick-patrol-body">
-            <div className="quick-patrol-selectors">
-              <div>
-                <strong>과목</strong>
-                <div className="quick-chip-row">
-                  {SUBJECT_OPTIONS.map((option) => <button key={option} type="button" className={quickSubject === option ? 'active' : ''} onClick={() => setQuickSubject(option)}>{option}</button>)}
-                </div>
-              </div>
-              <div>
-                <strong>학습상태</strong>
-                <div className="quick-chip-row">
-                  {STUDY_STATUS_OPTIONS.map((option) => <button key={option} type="button" className={quickStudyStatus === option ? 'active' : ''} onClick={() => setQuickStudyStatus(option)}>{option}</button>)}
-                </div>
-              </div>
-            </div>
-            <div className="quick-patrol-content-row">
-              <input value={quickStudyContent} onChange={(event) => setQuickStudyContent(event.target.value)} placeholder="학습 내용/특이사항 선택 입력 예: 수1 지수로그 문제풀이" />
-              <button type="button" className="secondary" onClick={() => selectQuickRows(missingStudyRows)} disabled={!missingStudyRows.length}>{missingStudySelectLabel}</button>
-              <button type="button" className="secondary" onClick={() => selectQuickRows(quickEligibleRows)} disabled={!quickEligibleRows.length}>현재 표시 입실 {quickEligibleRows.length}명 선택</button>
-              <button type="button" className="secondary" onClick={() => setSelectedQuickSeats([])} disabled={!selectedQuickCount}>선택 해제</button>
-            </div>
-            {recentQuickCombos.length ? (
-              <div className="quick-recent-row">
-                <span>최근 사용</span>
-                {recentQuickCombos.slice(0, 5).map((combo, index) => (
-                  <button key={`${combo.subject}-${combo.studyStatus}-${combo.studyContent}-${index}`} type="button" onClick={() => applyRecentCombo(combo)}>
-                    {combo.subject}/{combo.studyStatus || combo.study_status}{combo.studyContent || combo.study_content ? <em> · {combo.studyContent || combo.study_content}</em> : null}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <div className="quick-patrol-save-row">
-              <div>
-                <strong>{selectedQuickCount}명 선택</strong>
-                <span>{selectedQuickCount ? selectedQuickRows.map((row) => `${row.seat.seat_no}번 ${row.student?.name || ''}`.trim()).join(', ') : '좌석 카드 클릭으로 선택하세요.'}</span>
-              </div>
-              <button type="button" className="primary" disabled={quickSaving || !selectedQuickCount} onClick={() => saveQuickStudyChecks()}>{quickSaving ? '저장 중...' : '선택 좌석 일괄 저장'}</button>
-            </div>
-            {quickNotice ? <div className="quick-patrol-notice">{quickNotice}</div> : null}
-          </div>
-        ) : (
-          <div className="quick-patrol-closed">
-            <span>태블릿 순찰 시 켜두면 좌석 클릭이 “상세 열기”가 아니라 “다중 선택”으로 바뀝니다.</span>
-          </div>
-        )}
       </section>
-      </div>
+      {quickMode && (
+        <PatrolDialog
+          eligibleCount={quickEligibleRows.length} selected={selectedQuickRows}
+          filtered={patrolFiltered} onShowAll={() => { setShowAllPatrol(true); setQuickNotice(''); }}
+          subject={quickSubject} studyStatus={quickStudyStatus} notice={quickNotice}
+          saving={quickSaving} onSave={() => saveQuickStudyChecks()} onClose={toggleQuickMode}
+          controls={
+            <div className="quick-patrol-body">
+              <div className="quick-patrol-selectors">
+                <div>
+                  <strong>과목</strong>
+                  <div className="quick-chip-row">
+                    {SUBJECT_OPTIONS.map((option) => <button key={option} type="button" aria-pressed={quickSubject === option} className={quickSubject === option ? 'active' : ''} onClick={() => setQuickSubject(option)}>{option}</button>)}
+                  </div>
+                </div>
+                <div>
+                  <strong>학습상태</strong>
+                  <div className="quick-chip-row">
+                    {STUDY_STATUS_OPTIONS.map((option) => <button key={option} type="button" aria-pressed={quickStudyStatus === option} className={quickStudyStatus === option ? 'active' : ''} onClick={() => setQuickStudyStatus(option)}>{option}</button>)}
+                  </div>
+                </div>
+              </div>
+              <div className="quick-patrol-content-row">
+                <input aria-label="학습 내용 또는 특이사항" value={quickStudyContent} onChange={(event) => setQuickStudyContent(event.target.value)} placeholder="학습 내용/특이사항 선택 입력 예: 수1 지수로그 문제풀이" />
+                <button type="button" onClick={() => selectQuickRows(missingStudyRows)} disabled={!missingStudyRows.length}>{missingStudySelectLabel}</button>
+                <button type="button" onClick={() => selectQuickRows(quickEligibleRows)} disabled={!quickEligibleRows.length}>입실 {quickEligibleRows.length}명 선택</button>
+                <button type="button" onClick={() => selectQuickRows([])} disabled={!selectedQuickRows.length}>선택 해제</button>
+              </div>
+              {recentQuickCombos.length ? (
+                <div className="quick-recent-row">
+                  <span>최근 사용</span>
+                  {recentQuickCombos.slice(0, 5).map((combo, index) => (
+                    <button key={`${combo.subject}-${combo.studyStatus}-${combo.studyContent}-${index}`} type="button" onClick={() => applyRecentCombo(combo)}>
+                      {combo.subject}/{combo.studyStatus || combo.study_status}{combo.studyContent || combo.study_content ? <em> · {combo.studyContent || combo.study_content}</em> : null}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          }
+        >
+          {renderSeatMap(true)}
+        </PatrolDialog>
+      )}
 
       <section className="dashboard-realtime-grid">
         <div className="dashboard-insight-card live-study-card">

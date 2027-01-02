@@ -10836,10 +10836,6 @@ textarea {
   box-shadow: 0 12px 30px rgba(32, 28, 22, .06);
   overflow: hidden;
 }
-.quick-patrol-console.active {
-  border-color: rgba(181,151,91,.55);
-  box-shadow: 0 18px 40px rgba(181,151,91,.16);
-}
 .quick-patrol-head {
   display: flex;
   align-items: center;
@@ -10863,13 +10859,6 @@ textarea {
   display: grid;
   gap: 14px;
   padding: 0 20px 20px;
-}
-.quick-patrol-closed {
-  border-top: 1px solid rgba(226,222,214,.8);
-  padding: 12px 20px 16px;
-  color: #7d7568;
-  font-size: 13px;
-  font-weight: 850;
 }
 .quick-patrol-selectors {
   display: grid;
@@ -10927,41 +10916,6 @@ textarea {
   font-style: normal;
   color: #81786b;
   font-weight: 800;
-}
-.quick-patrol-save-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  border: 1px solid rgba(181,151,91,.25);
-  border-radius: 16px;
-  background: rgba(255,255,255,.72);
-  padding: 12px;
-}
-.quick-patrol-save-row strong {
-  display: block;
-  font-size: 14px;
-  font-weight: 950;
-  color: #2e281f;
-}
-.quick-patrol-save-row span {
-  display: block;
-  margin-top: 3px;
-  color: #7d7568;
-  font-size: 12px;
-  font-weight: 850;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.quick-patrol-notice {
-  border-radius: 14px;
-  background: #fff;
-  border: 1px solid #e2ded6;
-  padding: 10px 12px;
-  color: #5a5248;
-  font-size: 12px;
-  font-weight: 900;
 }
 .dashboard-map-shell-v4112.quick-mode,
 .seat-map-v4112.quick-mode { touch-action: manipulation; }
@@ -11039,8 +10993,7 @@ textarea {
 }
 @media (max-width: 900px) {
   .quick-patrol-selectors,
-  .quick-patrol-content-row,
-  .quick-patrol-save-row {
+  .quick-patrol-content-row {
     grid-template-columns: 1fr;
   }
   .quick-patrol-head { align-items: flex-start; flex-direction: column; }
@@ -11052,7 +11005,6 @@ textarea {
   .quick-patrol-body { padding: 0 14px 14px; }
   .quick-chip-row button { min-height: 38px; padding: 0 13px; }
   .quick-patrol-content-row input { height: 44px; }
-  .quick-patrol-save-row button { min-height: 44px; }
   .seat-map-v4112.quick-mode .seat { min-height: 58px; }
 }
 
@@ -15286,43 +15238,6 @@ button{ border-width:1px !important; }
   }
 }
 
-/* ===========================================================
-   순찰 모드 (모바일/태블릿)
-   - 좌석배치도는 원래 크기 유지(가로/세로 스크롤로 전체 확인). 축소·전체화면 오버레이 없음.
-   - 순찰 입력 콘솔만 화면 하단에 고정(bottom sheet) → 스크롤 없이 입력·저장.
-   - 종료는 콘솔 상단의 '순찰 모드 ON' 버튼(항상 시트 상단에 보임).
-   - 데스크톱은 기존 인라인 방식 그대로.
-   =========================================================== */
-.patrol-shell{ display:contents; }
-.patrol-topbar{ display:none !important; }   /* 상단바 미사용(앱 헤더와 겹침 방지) */
-@media (max-width:1260px){
-  /* 좌석맵: 원래 크기 유지 + 가로 스크롤로 전체 좌석 확인 */
-  .patrol-shell.is-patrol .seat-map-wrap{ overflow:auto !important; -webkit-overflow-scrolling:touch; }
-  .patrol-shell.is-patrol .seat-map{ width:775px !important; max-width:none !important; }
-  /* 입력 콘솔: 하단 고정 시트 */
-  .patrol-shell.is-patrol .quick-patrol-console{
-    position:fixed !important; left:0; right:0; bottom:0; z-index:900;
-    margin:0 !important; border-radius:18px 18px 0 0 !important;
-    max-height:50vh; overflow:auto;
-    border-top:1px solid var(--ap-sep);
-    box-shadow:0 -10px 30px rgba(0,0,0,.18);
-    padding:12px 14px calc(14px + env(safe-area-inset-bottom)) !important;
-  }
-  /* 콘솔 헤더(순찰 모드 종료)는 시트 상단에 항상 고정 + 한 줄 압축 */
-  .patrol-shell.is-patrol .quick-patrol-console .quick-patrol-head{
-    position:sticky; top:0; z-index:1; background:inherit; margin:0 0 10px !important; padding:0 0 8px !important;
-    display:flex; align-items:center; gap:10px;
-  }
-  .patrol-shell.is-patrol .quick-patrol-head > div{ flex:1 1 auto; min-width:0; }
-  .patrol-shell.is-patrol .quick-patrol-head p{ display:none; }
-  .patrol-shell.is-patrol .quick-patrol-head h3{ font-size:14px; }
-  .patrol-shell.is-patrol .quick-patrol-head button{ flex:0 0 auto; width:auto !important; }
-  /* 좌석맵이 하단 시트 뒤로 숨지 않도록 아래 여백 확보 */
-  body:has(.patrol-shell.is-patrol) .main{ padding-bottom:54vh; }
-  /* 폰: 과목/학습상태 칩을 한 줄 가로 스크롤로 → 시트 높이 절약 */
-  .patrol-shell.is-patrol .quick-chip-row{ flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:2px; }
-  .patrol-shell.is-patrol .quick-chip-row button{ white-space:nowrap; flex:0 0 auto; }
-}
 /* ─── v41-43: 학생 시간표 탭 UI 정리 ─── */
 /* 1) 일괄 생성 폼: 시작일/종료일/대상/실행 버튼을 1열 배치 */
 .bulk-generate-box .time-grid{ grid-template-columns: repeat(4, minmax(0, 1fr)) !important; align-items: end; }
