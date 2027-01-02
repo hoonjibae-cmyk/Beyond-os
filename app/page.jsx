@@ -1,6 +1,9 @@
 'use client';
 
 import MessageHistory from './components/MessageHistory';
+import { MentoringPlan, MentorRoster, MentorTimes, PlanChanges } from './components/MentoringPlan';
+import mentoringCss from './components/MentoringPlan.module.css';
+import { mentorCanTeach } from '../lib/mentoringPlan';
 import RankingCohortPolicy from './components/RankingCohortPolicy';
 import { splitStudentSurvey } from '../lib/surveyGrades';
 
@@ -228,6 +231,13 @@ const ACTION_LOG_LABELS = {
   'student_history.summary_generate': '학생 관리 이력 GPT 상담요약 생성',
   'student_history.summary_save': '학생 관리 이력 상담요약 저장',
   'mentoring.seedDefaults': '멘토링 기본 시간표 세팅',
+  'mentoring.confirmPlan': '멘토링 요일별 자동 배정 확정',
+  'mentoring.releasePlan': '멘토링 자동 배정 해제',
+  'mentoring.skipPlanEntry': '멘토링 자동 배정 날짜 제외',
+  'mentoring.movePlanEntry': '멘토링 자동 배정 날짜 이동',
+  'mentoring.removePlanEntry': '멘토링 자동 배정 요일 삭제',
+  'mentoring.archiveMentor': '멘토 삭제',
+  'mentoring.restoreMentor': '멘토 복구',
   'mentoring.saveMentor': '멘토링 멘토 저장',
   'mentoring.saveSlot': '멘토링 차시 저장',
   'mentoring.assignStudent': '멘토링 학생 배정',
@@ -6689,7 +6699,7 @@ export default function Page() {
         ) : null}
 
         {isActiveTabAllowed && activeTab === 'mentoring' ? (
-          <MentoringTab
+          <MentoringTab key={cohortScopeId || 'current'}
             students={scopedStudents}
             cohortStudentIds={cohortScopeStudentIds}
             cohortScopeId={cohortScopeId}
@@ -6701,7 +6711,7 @@ export default function Page() {
             onMentoringChanged={() => loadDashboard({ silent: true, runAutoCheckout: false, suppressChangeNotice: true })}
             onOpenStudentCare={openStudentCareFromMentoring}
             onOpenMentoringSettings={() => { setSettingsView('mentoring'); setActiveTab('settings'); }}
-            initialActiveDay={studentCareMentoringContext?.dayOfWeek || 1}
+            initialActiveDay={studentCareMentoringContext?.dayOfWeek ?? 1}
           />
         ) : null}
 
@@ -9488,6 +9498,9 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     return allowedMentoringDays.includes(parsedDay) ? parsedDay : 1;
   };
   const [mentors, setMentors] = useState([]);
+  const [planInfo, setPlanInfo] = useState(null);
+  const [planExceptions, setPlanExceptions] = useState([]);
+  const loadGeneration = useRef(0);
   const [slots, setSlots] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [dateSlots, setDateSlots] = useState([]);
@@ -9622,7 +9635,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     for (const item of (assignments || []).filter(inCohortScope)) {
       const studentId = item.student_id;
       const day = item.mentoring_slots?.day_of_week;
-      if (!studentId || !day) continue;
+      if (!studentId || day == null) continue;
       if (!map[`${studentId}-${day}`]) map[`${studentId}-${day}`] = item;
     }
     return map;
@@ -9635,7 +9648,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   const selectedRepeatDays = useMemo(() => {
     const dateDay = getDayOfWeekFromDateString(selectedDate);
     if (scheduleMode === 'date') return [dateDay];
-    const slotDay = Number(selectedSlot?.day_of_week || activeDay || 1);
+    const slotDay = Number(selectedSlot?.day_of_week ?? activeDay ?? 1);
     if (assignForm.repeatMode === 'mwf') return defaultMentoringDays;
     if (assignForm.repeatMode === 'custom') {
       const days = [...new Set((assignForm.repeatDays || []).map(Number).filter((day) => allowedMentoringDays.includes(day)))].sort((a, b) => a - b);
@@ -9646,6 +9659,8 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
 
   function applyMentoringData(data = {}) {
     setMentors(data.mentors || []);
+    setPlanInfo(data.planInfo || null);
+    setPlanExceptions(data.planExceptions || []);
     setSlots(data.slots || []);
     setAssignments(data.assignments || []);
     setDateSlots(data.dateSlots || []);
@@ -9674,6 +9689,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   const dateWeekOptions = Array.from({ length: 7 }, (_, index) => addDays(dateWeekStart, index));
 
   async function loadMentoring(options = {}) {
+    const generation = ++loadGeneration.current;
     try {
       setLoading(true);
       const params = new URLSearchParams();
@@ -9683,13 +9699,14 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
       // v41-181: 요일별 템플릿은 이 기수 것을 봅니다. (날짜별 화면은 서버가 날짜로 다시 판정합니다)
       if (cohortScopeId) params.set('cohortId', String(cohortScopeId));
       const data = await apiFetch(`/api/mentoring?${params.toString()}`);
+      if (generation !== loadGeneration.current) return;
       applyMentoringData(data);
       const noticeDate = options.date || selectedDate;
       setNotice(data.warning || (scheduleMode === 'date' ? `${noticeDate} 날짜별 멘토링 일정을 불러왔습니다.` : '요일별 멘토링 템플릿을 불러왔습니다.'));
     } catch (error) {
       setNotice(error.message || '멘토링 시간표를 불러오지 못했습니다. Supabase SQL 실행 여부를 확인하세요.');
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }
 
@@ -9730,7 +9747,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   function dayLabel(day) {
     if (Number(day) === 0) return '일요일';
     if (Number(day) === 6) return '토요일';
-    return dayOptions.find(([value]) => Number(value) === Number(day))?.[1] || `${day}요일`;
+    return dayLabelFull[Number(day)] || `${day}요일`;
   }
 
   function repeatLabel(days = selectedRepeatDays) {
@@ -9801,7 +9818,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     if (!isDateMode) return [];
     const items = [];
     if (!dateOverrideActive || slot.is_virtual_date) {
-      items.push({ key: 'template', label: '요일 기본값', className: 'template' });
+      items.push({ key: 'template', label: planInfo?.active ? '기본 차시' : '요일 기본값', className: 'template' });
     } else if (!slot.template_slot_id) {
       items.push({ key: 'added', label: '이 날짜에서만 추가됨', className: 'added' });
     } else if (isDateSlotConfigModified(slot)) {
@@ -9870,7 +9887,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     setSlotEditScope(isDateMode ? 'date' : 'template');
     setSlotEdit(slot.id);
     setSlotForm({
-      dayOfWeek: Number(slot.day_of_week || activeDay),
+      dayOfWeek: Number(slot.day_of_week ?? activeDay),
       slotPresetKey: getSlotPresetKey(slot),
       slotLabel: slot.slot_label || '',
       startTime: String(slot.start_time || '').slice(0, 5),
@@ -9897,7 +9914,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   }
 
   function updateRepeatMode(mode) {
-    const slotDay = Number(selectedSlot?.day_of_week || activeDay || 1);
+    const slotDay = Number(selectedSlot?.day_of_week ?? activeDay ?? 1);
     setAssignForm((prev) => ({
       ...prev,
       repeatMode: mode,
@@ -9911,7 +9928,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
       if (set.has(day)) set.delete(day);
       else set.add(day);
       const days = [...set].filter((value) => allowedMentoringDays.includes(value)).sort((a, b) => a - b);
-      return { ...prev, repeatMode: 'custom', repeatDays: days.length ? days : [Number(selectedSlot?.day_of_week || activeDay || 1)] };
+      return { ...prev, repeatMode: 'custom', repeatDays: days.length ? days : [Number(selectedSlot?.day_of_week ?? activeDay ?? 1)] };
     });
   }
 
@@ -9936,6 +9953,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     return { names, slots, count: conflicts.length };
   }
 
+  const effectiveMentorStudentEditorId = mentorStudentEditorId || activeMentors[0]?.id || '';
   function getMentorStudentDraftIds(mentorId = mentorStudentEditorId) {
     if (!mentorId) return [];
     const draft = mentorStudentDrafts[String(mentorId)];
@@ -9991,8 +10009,12 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   function handleSlotSelect(slotId) {
     const sourceSlots = scheduleMode === 'date' ? activeDateSlots : activeSlots;
     const slot = sourceSlots.find((item) => String(item.id) === String(slotId));
-    const day = Number(slot?.day_of_week || activeDay || 1);
-    setAssignForm((prev) => ({ ...prev, slotId, repeatMode: 'single', repeatDays: [day] }));
+    const day = Number(slot?.day_of_week ?? activeDay ?? 1);
+    const available = slot ? activeMentors.filter(mentor => mentorCanTeach(mentoringPolicy, mentor.id, slot)) : [];
+    setAssignForm(prev => ({
+      ...prev, slotId, repeatMode: 'single', repeatDays: [day],
+      mentorId: available.find(m => m.id === prev.mentorId)?.id || available[0]?.id || '',
+    }));
     if (slot) setActiveDay(day);
   }
 
@@ -10047,7 +10069,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
       setLoading(true);
       const data = await apiFetch('/api/mentoring', { method: 'POST', body: JSON.stringify({ action: 'seedDefaults', scheduleDate: selectedDate }) });
       applyMentoringData(data);
-      setNotice('설정 탭의 기본 시간표를 기준으로 월/수/금 1~8차시 멘토링 차시와 멘토 2명을 세팅/동기화했습니다. 화/목은 필요한 경우 차시 추가로 임시 운영할 수 있습니다.');
+      setNotice('기본 요일의 차시를 동기화했습니다.');
       await refreshSeatCueAfterMentoringChange();
     } catch (error) {
       setNotice(error.message || '기본 세팅 실패');
@@ -10160,6 +10182,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
         }
       : {
           action: 'assignStudents',
+          scheduleDate: selectedDate,
           slotId: assignForm.slotId,
           studentIds: assignForm.studentIds || [],
           mentorId: assignForm.mentorId,
@@ -10203,13 +10226,14 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
     try {
       setLoading(true);
       setNotice(isDateMode ? `${studentName} 학생을 이 날짜 일정에서 제외하는 중입니다...` : `${studentName} 학생 배정을 삭제하는 중입니다...`);
-      const action = isDateMode || item.is_date_assignment || item.is_virtual_date ? 'deleteDateAssignment' : 'deleteAssignment';
+      const action = item.auto_plan ? (isDateMode ? 'skipPlanEntry' : 'removePlanEntry') : isDateMode || item.is_date_assignment || item.is_virtual_date ? 'deleteDateAssignment' : 'deleteAssignment';
       const data = await apiFetch('/api/mentoring', {
         method: 'POST',
         body: JSON.stringify({
           action,
           id: isDateMode && !item.is_date_assignment ? null : item.id,
           assignmentId: item.id,
+          planVersion: planInfo?.version, cohortId: cohortScopeId || undefined,
           dateAssignmentId: item.is_date_assignment ? item.id : null,
           templateAssignmentId: item.template_assignment_id || (!item.is_date_assignment ? item.id : null),
           dateSlotId: item.date_slot_id || item.slot_id,
@@ -10320,7 +10344,8 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
       const data = await apiFetch('/api/mentoring', {
         method: 'POST',
         body: JSON.stringify({
-          action: 'moveDateAssignment',
+          action: String(dragPayload.dateAssignmentId).startsWith('plan:') ? 'movePlanEntry' : 'moveDateAssignment',
+          assignmentId: dragPayload.dateAssignmentId, planVersion: planInfo?.version, cohortId: cohortScopeId || undefined,
           scheduleDate: selectedDate,
           dateAssignmentId: dragPayload.dateAssignmentId,
           studentId: dragPayload.studentId,
@@ -10413,20 +10438,20 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
   const displayConflictsByAssignmentId = isDateMode ? conflictByDateAssignmentId : conflictByAssignmentId;
   const visibleSlots = displaySlots.filter((slot) => Number(slot.day_of_week) === Number(displayDay));
   const selectedStudents = activeStudents.filter((student) => (assignForm.studentIds || []).includes(String(student.id)));
-  const effectiveMentorStudentEditorId = mentorStudentEditorId || activeMentors[0]?.id || '';
+
   const selectedMentorForStudentConfig = activeMentors.find((mentor) => String(mentor.id) === String(effectiveMentorStudentEditorId)) || null;
   const mentorStudentDraftIds = getMentorStudentDraftIds(effectiveMentorStudentEditorId);
   const mentorStudentDraftSet = new Set(mentorStudentDraftIds.map(String));
   const useSlotPresetSelector = Boolean(slotEdit) && (slotEditScope === 'date' || slotEdit === 'new');
   const slotPresetOptions = slotEdit
     ? (slotEdit === 'new'
-      ? getAvailableSlotPresetOptionsForDay(Number(slotForm.dayOfWeek || displayDay))
-      : getSlotPresetOptionsForEditor(Number(slotForm.dayOfWeek || displayDay), slotEdit))
+      ? getAvailableSlotPresetOptionsForDay(Number(slotForm.dayOfWeek ?? displayDay))
+      : getSlotPresetOptionsForEditor(Number(slotForm.dayOfWeek ?? displayDay), slotEdit))
     : [];
   const slotPresetSelectValue = slotForm.slotPresetKey || getSlotPresetKey(slotForm);
 
   return (
-    <section className="content-card mentoring-page mentoring-page-v41314 mentoring-page-v4133">
+    <section className={'content-card mentoring-page mentoring-page-v41314 mentoring-page-v4133 ' + mentoringCss.workspace}>
       <div className="section-head mentoring-hero">
         <div>
           <h2>멘토링 시간표</h2>
@@ -10435,6 +10460,19 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
         <button type="button" className="secondary" onClick={() => onOpenMentoringSettings?.()}>멘토링 설정</button>
       </div>
 
+      {planInfo?.cohort && (!cohortScopeId || planInfo.cohort.id === cohortScopeId) && (
+        <MentoringPlan key={planInfo.cohort.id} info={planInfo} apiFetch={apiFetch} policy={mentoringPolicy}
+          pending={loading} date={selectedDate}
+          navigate={(date, mode) => { setSelectedDate(date); setScheduleMode(mode); }}
+          applied={(data, date, firstDay) => {
+            ++loadGeneration.current;
+            applyMentoringData(data);
+            setSelectedDate(date);
+            if (firstDay != null) setActiveDay(firstDay);
+            setScheduleMode('template');
+            refreshSeatCueAfterMentoringChange();
+          }} />
+      )}
       <div className="mentoring-mode-bar">
         <div className="mentoring-mode-toggle">
           <button type="button" className={isDateMode ? 'active' : ''} onClick={() => setScheduleMode('date')}>날짜별 일정</button>
@@ -10449,17 +10487,18 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
             </label>
             <button type="button" className="secondary" onClick={() => setSelectedDate(getKstDateString())}>오늘</button>
             <button type="button" className="secondary" onClick={() => setSelectedDate(addDays(selectedDate, 1))}>다음날</button>
-            <span className={`mentoring-date-status ${dateOverrideActive ? 'override' : 'template'}`}>{dateOverrideActive ? '이 날짜만 별도 수정 중' : '요일 기본값 자동 반영 중'}</span>
+            <span className={`mentoring-date-status ${dateOverrideActive ? 'override' : 'template'}`}>{dateOverrideActive ? '이 날짜만 별도 수정 중' : planInfo?.active ? '개인 시간표 반영 중' : '요일 기본값 자동 반영 중'}</span>
             <button type="button" className="primary" onClick={materializeSelectedDateSchedule} disabled={loading || dateOverrideActive}>일정 수정 시작</button>
             <button type="button" className="secondary" onClick={resetSelectedDateSchedule} disabled={loading || !dateOverrideActive}>기본값 되돌리기</button>
             <button type="button" className="primary" onClick={() => startNewSlot(selectedDateDay)} disabled={loading || !dateOverrideActive || !allowedMentoringDays.includes(Number(selectedDateDay))} title={!dateOverrideActive ? '먼저 일정 수정 시작을 눌러주세요.' : ''}>차시 추가</button>
           </div>
         ) : (
           <div className="mentoring-day-tabs">
+            {!!planInfo?.periods?.length && <label>템플릿 기준일 <input type="date" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} /></label>}
             {dayOptions.map(([day, label]) => (
-              <button key={day} type="button" className={Number(activeDay) === Number(day) ? 'active' : ''} onClick={() => setActiveDay(day)}>{label}{[2, 4].includes(day) ? <em>임시</em> : null}</button>
+              <button key={day} type="button" className={Number(activeDay) === Number(day) ? 'active' : ''} onClick={() => setActiveDay(day)}>{label}{mentoringPolicy.extraDays.includes(day) ? <em>임시</em> : null}</button>
             ))}
-            <button type="button" className="secondary" onClick={() => startNewSlot(activeDay)}>{[2, 4].includes(Number(activeDay)) ? '임시 차시 추가' : '차시 추가'}</button>
+            <button type="button" className="secondary" onClick={() => startNewSlot(activeDay)}>{mentoringPolicy.extraDays.includes(Number(activeDay)) ? '임시 차시 추가' : '차시 추가'}</button>
           </div>
         )}
       </div>
@@ -10476,10 +10515,11 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
               </button>
             );
           })}
-          <em>{dateOverrideActive ? `${selectedDate} 날짜별 별도 수정 일정입니다. 차시·배정 변경은 이 날짜에만 적용됩니다.` : `${selectedDate} · ${dayLabel(selectedDateDay)} 요일 기본 설정을 자동으로 보여주는 상태입니다. 당일 변경이 필요하면 먼저 일정 수정 시작을 누르세요.`}</em>
+          <em>{dateOverrideActive ? `${selectedDate} 날짜별 별도 수정 일정입니다. 차시·배정 변경은 이 날짜에만 적용됩니다.` : `${selectedDate} · ${dayLabel(selectedDateDay)} ${planInfo?.active ? '학생 일정과 멘토 가능 차시를 반영했습니다.' : '요일별 기본 설정을 반영했습니다.'} 직접 변경하려면 일정 수정 시작을 누르세요.`}</em>
         </div>
       ) : null}
 
+      {isDateMode && <PlanChanges rows={planExceptions} />}
       {slotEdit ? (
         <div className={`mentoring-slot-editor mentoring-slot-editor-v41331 mentoring-slot-editor-v41332 ${slotEdit === 'new' ? 'is-new-slot' : 'is-edit-slot'}`}>
           <label className="mentoring-slot-editor-field date-field">
@@ -10604,6 +10644,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
                       >
                         <b>
                           {item.students?.name || '학생'}
+                          {item.auto_plan && <span className={mentoringCss.pill}>{item.auto_moved ? '재배치' : '자동'}</span>}
                           <ProductTierBadge tier={productTierByStudentId[String(item.student_id || item.students?.id || '')]} size="mini" />
                         </b>
                         <span>
@@ -10646,7 +10687,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
                   }) : <div className="empty-mini">아직 배정된 학생이 없습니다.</div>}
                 </div>
                 <div className="mentoring-slot-actions">
-                  <button type="button" className="secondary" disabled={isDateMode && !dateOverrideActive} title={isDateMode && !dateOverrideActive ? '먼저 일정 수정 시작을 눌러주세요.' : ''} onClick={() => { setAssignForm((prev) => ({ ...prev, slotId: slot.id, mentorId: prev.mentorId || activeMentors[0]?.id || '', repeatMode: 'single', repeatDays: [Number(slot.day_of_week)] })); setActiveDay(slot.day_of_week); }}>이 차시에 배정</button>
+                  <button type="button" className="secondary" disabled={isDateMode && !dateOverrideActive} title={isDateMode && !dateOverrideActive ? '먼저 일정 수정 시작을 눌러주세요.' : ''} onClick={() => handleSlotSelect(slot.id)}>이 차시에 배정</button>
                   <button type="button" className="secondary" disabled={isDateMode && !dateOverrideActive} title={isDateMode && !dateOverrideActive ? '먼저 일정 수정 시작을 눌러주세요.' : ''} onClick={() => startEditSlot(slot)}>수정</button>
                   <button type="button" className="danger-lite" disabled={isDateMode && !dateOverrideActive} title={isDateMode && !dateOverrideActive ? '먼저 일정 수정 시작을 눌러주세요.' : ''} onClick={() => deleteSlot(slot)}>{isDateMode ? '이 날짜 차시 제외' : '비활성화'}</button>
                 </div>
@@ -10668,15 +10709,21 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
             <span>멘토</span>
             <select value={assignForm.mentorId} onChange={(event) => setAssignForm((prev) => ({ ...prev, mentorId: event.target.value }))}>
               <option value="">멘토 선택</option>
-              {activeMentors.map((mentor) => <option key={mentor.id} value={mentor.id}>{mentor.mentor_name}</option>)}
+              {activeMentors.map(mentor => {
+                const unavailable = selectedSlot && !mentorCanTeach(mentoringPolicy, mentor.id, selectedSlot);
+                return <option key={mentor.id} value={mentor.id} disabled={!!unavailable}>{mentor.mentor_name}{unavailable ? ' · 불가' : ''}</option>;
+              })}
             </select>
           </label>
+          {selectedSlot && !activeMentors.some(m => mentorCanTeach(mentoringPolicy, m.id, selectedSlot)) && (
+            <div className={mentoringCss.warn}>이 차시에 가능한 멘토가 없습니다. 멘토링 설정에서 가능 차시를 확인하세요.</div>
+          )}
           {!isDateMode ? (
             <div className="mentoring-repeat-box">
               <span>반복 설정</span>
               <div className="mentoring-repeat-buttons">
                 <button type="button" className={assignForm.repeatMode === 'single' ? 'active' : ''} onClick={() => updateRepeatMode('single')}>선택 요일만</button>
-                <button type="button" className={assignForm.repeatMode === 'mwf' ? 'active' : ''} onClick={() => updateRepeatMode('mwf')}>월·수·금</button>
+                <button type="button" className={assignForm.repeatMode === 'mwf' ? 'active' : ''} onClick={() => updateRepeatMode('mwf')}>{formatMentoringDays(defaultMentoringDays)}</button>
                 <button type="button" className={assignForm.repeatMode === 'custom' ? 'active' : ''} onClick={() => updateRepeatMode('custom')}>직접 선택</button>
               </div>
               <div className="mentoring-repeat-days">
@@ -10691,7 +10738,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
           ) : (
             <div className="mentoring-repeat-box date-only">
               <span>날짜별 배정</span>
-              <em>{dateOverrideActive ? `${selectedDate} 하루 일정에만 반영됩니다. 반복 배정은 요일별 템플릿 화면에서 설정하세요.` : '현재는 요일 기본값 미리보기 상태입니다. 배정 변경은 일정 수정 시작 후 가능합니다.'}</em>
+              <em>{dateOverrideActive ? `${selectedDate} 하루 일정에만 반영됩니다. 반복 배정은 요일별 템플릿 화면에서 설정하세요.` : '개별 배정을 변경하려면 일정 수정 시작을 누르세요.'}</em>
             </div>
           )}
           {isDateMode && !dateOverrideActive ? <div className="mentoring-date-locked-note">일정 수정 시작 전에는 학생 배정을 저장할 수 없습니다.</div> : null}
@@ -10703,7 +10750,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
             <div className="mentoring-student-picker" role="listbox" aria-multiselectable="true">
               {studentPickerRows.map((student) => {
                 const assignedSomeDay = isDateMode ? Boolean(dateAssignmentsByStudent[String(student.id)]) : selectedRepeatDays.some((day) => assignmentsByStudentDay[`${student.id}-${day}`]);
-                const assignmentLocked = isDateMode && !dateOverrideActive;
+                const assignmentLocked = isDateMode ? !dateOverrideActive : planInfo?.active?.studentIds.includes(student.id);
                 const selected = (assignForm.studentIds || []).map(String).includes(String(student.id));
                 const hasMentorSelected = Boolean(assignForm.mentorId);
                 const isResponsible = hasMentorSelected && selectedMentorResponsibleIds.has(String(student.id));
@@ -10721,7 +10768,7 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
                       {student.name}
                       <ProductTierBadge tier={student.product_tier} size="mini" />
                     </strong>
-                    <span>{student.school || student.grade || '학생'}{assignmentLocked ? ' · 날짜 수정 시작 필요' : assignedSomeDay ? (isDateMode ? ' · 선택 날짜 배정 있음' : ' · 선택 요일 중 배정 있음') : hasMentorSelected ? (isResponsible ? ' · 담당학생' : ' · 비담당학생') : ''}</span>
+                    <span>{student.school || student.grade || '학생'}{assignmentLocked ? (isDateMode ? ' · 날짜 수정 시작 필요' : ' · 자동 배정 대상') : assignedSomeDay ? (isDateMode ? ' · 선택 날짜 배정 있음' : ' · 선택 요일 중 배정 있음') : hasMentorSelected ? (isResponsible ? ' · 담당학생' : ' · 비담당학생') : ''}</span>
                   </button>
                 );
               })}
@@ -10735,12 +10782,12 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
             <span>메모</span>
             <input value={assignForm.note} onChange={(event) => setAssignForm((prev) => ({ ...prev, note: event.target.value }))} placeholder="변경 사유/특이사항" />
           </label>
-          <button type="button" className="primary" onClick={assignStudents} disabled={loading || (isDateMode && !dateOverrideActive) || !assignForm.slotId || !assignForm.mentorId || !(assignForm.studentIds || []).length}>배정 저장</button>
+          <button type="button" className="primary" onClick={assignStudents} disabled={loading || (isDateMode && !dateOverrideActive) || !selectedSlot || !assignForm.mentorId || !mentorCanTeach(mentoringPolicy, assignForm.mentorId, selectedSlot) || !(assignForm.studentIds || []).length}>배정 저장</button>
           <div className="mentoring-panel-note">
             <b>배정 기준</b>
             <span>{isDateMode ? '날짜별 화면에서는 한 학생이 선택 날짜에 한 차시만 배정됩니다.' : '요일별 템플릿에서는 한 학생이 같은 요일에 한 차시만 배정됩니다.'}</span>
             <span>저장 전 학생 개인 시간표와 멘토링 차시가 충돌하면 상세 경고를 표시합니다.</span>
-            <span>나중에 학생 등·하원 시간이 바뀌어도 기존 멘토링 카드에 재실 시간 주의 표시가 남습니다.</span>
+            <span>자동 배정한 학생은 개인 일정이 바뀌면 같은 날 가능한 차시로 조정됩니다. 전 차시 참여가 어려우면 제외로 표시됩니다.</span>
             <span>{isDateMode ? '오늘만 바꾸는 일정 조정은 날짜별 화면에서 처리합니다.' : '반복 운영 기준은 요일별 템플릿에서 관리합니다.'}</span>
             <span>멘토를 선택하면 담당학생은 흰색, 비담당학생은 회색으로 보이며 비담당학생도 선택할 수 있습니다.</span>
           </div>
@@ -20868,6 +20915,8 @@ function StudentHistoryTab({ students = [], apiFetch, currentUser, setMessage, s
     setSummaryStatus(text ? { type: 'done', message: `${getSummaryModeLabel(mode)} 최근 생성본을 불러왔습니다.` } : null);
   }
 
+  const rows = historyData?.rows || [];
+
   async function generateCounselingSummary(mode = summaryMode) {
     if (!historyData?.student?.id) {
       setSummaryStatus({ type: 'error', message: '먼저 학생 관리 이력을 조회하세요.' });
@@ -20927,7 +20976,6 @@ function StudentHistoryTab({ students = [], apiFetch, currentUser, setMessage, s
   }
 
   const summary = historyData?.summary || {};
-  const rows = historyData?.rows || [];
 
   // 임베드(학습 관리 탭)에서는 요약 정보를 상단 요약 카드로 끌어올립니다.
   useEffect(() => {
@@ -21625,6 +21673,7 @@ function ReportSendStatusBanner({ sendConfig, reportType = 'daily' }) {
 
 function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, defaultSchedule = DEFAULT_SCHEDULE_SETTINGS, defaultScheduleConfig = null, onMentoringChanged, cohortStudentIds = null, cohortOptions = [], cohortScopeId = '' }) {
   const [mentors, setMentors] = useState([]);
+  const [settingsSlots, setSettingsSlots] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [mentorStudentLinks, setMentorStudentLinks] = useState([]);
   const [mentorStudentEditorId, setMentorStudentEditorId] = useState('');
@@ -21633,18 +21682,8 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
 
-  const activeStudents = useMemo(() => (students || []).filter((student) => (student.status || 'active') === 'active').sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko')), [students]);
+  const activeStudents = useMemo(() => (students || []).filter(student => (student.status || 'active') === 'active' && (!cohortStudentIds || cohortStudentIds.includes(student.id))).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko')), [students, cohortStudentIds]);
   const activeMentors = useMemo(() => (mentors || []).filter((mentor) => mentor.is_active !== false).sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || String(a.mentor_name || '').localeCompare(String(b.mentor_name || ''), 'ko')), [mentors]);
-  // v41-180.1: 안내에 쓰는 차시 시간도 이 기수 기준으로 뽑습니다.
-  const mentoringDefaultSlotOptions = useMemo(() => {
-    const cohort = cohortOptions.find((item) => String(item.id) === String(cohortScopeId));
-    const sampleDate = cohort?.startDate || getKstDateString();
-    const forCohort = defaultScheduleConfig?.variants
-      ? resolveScheduleForDate(defaultScheduleConfig, sampleDate)
-      : defaultSchedule;
-    return buildDefaultMentoringSlotOptions(forCohort);
-  }, [defaultScheduleConfig, defaultSchedule, cohortOptions, cohortScopeId]);
-
   // v41-178: 멘토별 배정 수도 헤더 [기수 보기] 기준으로 셉니다.
   // (v41-171 에서 MentoringTab 용 헬퍼 이름이 이 화면까지 잘못 들어가 설정 화면이 열리지 않았습니다)
   // v41-178: 지금 어느 기수의 멘토링 설정을 보고 있는지, 그리고 새 기수 준비용 복사.
@@ -21673,9 +21712,11 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
       });
       if (data.mentoringPolicy) setPolicyDraft(normalizeMentoringPolicy(data.mentoringPolicy));
       setHasCohortPolicy(Boolean(data.hasCohortMentoringPolicy));
+      setNotice(reset ? '공통 운영 기준을 적용했습니다.' : '운영 기준과 가능 차시를 저장했습니다.');
       setMessage?.(reset ? '이 기수 전용 운영 기준을 해제했습니다.' : '운영 기준을 저장했습니다.');
       onMentoringChanged?.();
     } catch (error) {
+      setNotice(error?.message || '운영 기준 저장 실패');
       setMessage?.(error?.message || '운영 기준 저장 실패');
     } finally {
       setPolicyBusy(false);
@@ -21741,11 +21782,12 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
     return map;
   }, [mentorStudentLinks]);
 
-  const effectiveMentorStudentEditorId = mentorStudentEditorId || activeMentors[0]?.id || '';
+  const effectiveMentorStudentEditorId = activeMentors.find(m => m.id === mentorStudentEditorId)?.id || activeMentors[0]?.id || '';
   const selectedMentorForStudentConfig = activeMentors.find((mentor) => String(mentor.id) === String(effectiveMentorStudentEditorId)) || null;
 
   // v41-181: 기수 보기가 바뀌면 그 기수 설정을 다시 읽습니다. (예전에는 처음 한 번만 읽었습니다)
   useEffect(() => {
+    setMentorStudentDrafts({});
     loadMentoringSettings();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cohortScopeId]);
@@ -21756,6 +21798,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
 
   function applyMentoringData(data = {}) {
     setMentors(data.mentors || []);
+    setSettingsSlots(data.slots || []);
     setAssignments(data.assignments || []);
     setMentorStudentLinks(data.mentorStudentLinks || []);
     if (data.warning) setNotice(data.warning);
@@ -21773,7 +21816,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
       // v41-179: 운영 기준도 함께 받아 편집칸에 올립니다.
       setPolicyDraft(normalizeMentoringPolicy(data.mentoringPolicy || FALLBACK_MENTORING_POLICY));
       setHasCohortPolicy(Boolean(data.hasCohortMentoringPolicy));
-      setNotice(data.warning || '멘토링 기본 설정을 불러왔습니다.');
+      setNotice('');
     } catch (error) {
       setNotice(error.message || '멘토링 기본 설정을 불러오지 못했습니다.');
     } finally {
@@ -21816,6 +21859,25 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
     });
   }
 
+  async function changeRoster(action, payload) {
+    try {
+      setLoading(true);
+      const data = await apiFetch('/api/mentoring', {
+        method: 'POST', body: JSON.stringify({ action, ...payload, cohortId: cohortScopeId || undefined }),
+      });
+      applyMentoringData(data);
+      if (action !== 'archiveMentor') setMentorStudentEditorId(data.result.id);
+      setNotice(action === 'archiveMentor' ? '멘토를 삭제했습니다. 삭제한 멘토 목록에서 복구할 수 있습니다.' : '멘토 명단을 저장했습니다.');
+      await refreshAfterChange();
+      return true;
+    } catch (error) {
+      setNotice(error.message || '멘토 명단을 변경하지 못했습니다.');
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function saveMentor(mentor) {
     const draft = mentorEdits[mentor.id] || {};
     try {
@@ -21825,6 +21887,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
         body: JSON.stringify({
           action: 'saveMentor',
           id: mentor.id,
+          cohortId: cohortScopeId || undefined,
           mentorCode: mentor.mentor_code,
           mentorName: draft.mentorName ?? mentor.mentor_name,
           capacityTarget: draft.capacityTarget ?? mentor.capacity_target,
@@ -21848,10 +21911,10 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
   async function seedDefaults() {
     try {
       setLoading(true);
-      const data = await apiFetch('/api/mentoring', { method: 'POST', body: JSON.stringify({ action: 'seedDefaults', scheduleDate: getKstDateString() }) });
+      const data = await apiFetch('/api/mentoring', { method: 'POST', body: JSON.stringify({ action: 'seedDefaults', cohortId: cohortScopeId || undefined, scheduleDate: getKstDateString() }) });
       applyMentoringData(data);
-      setNotice('설정 탭의 기본 시간표를 기준으로 월/수/금 1~8차시 멘토링 차시와 멘토 2명을 세팅/동기화했습니다. 화/목은 필요한 경우 요일별 템플릿에서 임시 차시를 추가할 수 있습니다.');
-      setMessage?.('멘토링 1~8차시 기본 세팅 동기화 완료');
+      setNotice('저장한 기본 요일의 차시를 동기화했습니다. 멘토별 가능 차시를 확인하세요.');
+      setMessage?.('멘토링 차시 동기화 완료');
       await refreshAfterChange();
     } catch (error) {
       setNotice(error.message || '기본 세팅 실패');
@@ -21901,9 +21964,9 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
       <div className="section-head mentoring-hero">
         <div>
           <h2>설정 · 멘토링 기본 설정</h2>
-          <p>초기에 한 번 잡아두는 멘토명, 담당학생 목표, 멘토별 담당학생, 기본 시간표 기준 1~8차시 세팅을 이곳에서 관리합니다.</p>
+          <p>멘토를 추가하고 기수별 주당 횟수와 기본 요일을 저장하세요. 차시를 동기화한 뒤 멘토별로 가능 차시와 담당 학생을 지정합니다.</p>
         </div>
-        <button type="button" className="secondary" onClick={seedDefaults} disabled={loading}>기본 시간표 기준 1~8차시 동기화</button>
+        <button type="button" className="secondary" onClick={seedDefaults} disabled={loading}>기본 시간표 동기화</button>
       </div>
 
       {/* v41-178: 멘토링 요일·차시·담당학생은 기수마다 다릅니다. 지금 어느 기수를 보고 있는지 항상 보이게 합니다. */}
@@ -21913,7 +21976,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
             <strong>{editingCohort ? `${editingCohort.name} 멘토링 설정` : '진행 중인 기수의 멘토링 설정'}</strong>
             <span>
               {editingCohort ? `${editingCohort.startDate} ~ ${editingCohort.endDate} · ` : ''}
-              여기서 저장하는 요일·차시와 담당학생은 이 기수에만 적용됩니다. 기수는 화면 위 [기수 보기]에서 바꿉니다.
+              횟수·가능 차시·담당 학생은 이 기수에만 적용됩니다. 기수는 화면 위 [기수 보기]에서 바꿉니다.
             </span>
           </div>
           {cohortOptions.length > 1 ? (
@@ -21932,26 +21995,13 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
         </div>
       ) : null}
 
-      <div className="mentoring-summary-grid">
-        {activeMentors.map((mentor) => {
-          const assigned = assignmentsByMentor[mentor.id] || 0;
-          const responsibleCount = mentorStudentIdsByMentor[String(mentor.id)]?.size || 0;
-          const draft = mentorEdits[mentor.id] || {};
-          return (
-            <div key={mentor.id} className={`mentoring-mentor-card ${String(effectiveMentorStudentEditorId) === String(mentor.id) ? 'active-config' : ''}`}>
-              <div>
-                <strong>{mentor.mentor_name}</strong>
-                <span>담당 {responsibleCount}/{mentor.capacity_target || 13}명 · 시간표 배정 {assigned}건</span>
-              </div>
-              <div className="mentor-edit-row">
-                <input value={draft.mentorName ?? mentor.mentor_name ?? ''} onChange={(event) => setMentorEdits((prev) => ({ ...prev, [mentor.id]: { ...(prev[mentor.id] || {}), mentorName: event.target.value } }))} />
-                <input type="number" min="1" max="40" value={draft.capacityTarget ?? mentor.capacity_target ?? 13} onChange={(event) => setMentorEdits((prev) => ({ ...prev, [mentor.id]: { ...(prev[mentor.id] || {}), capacityTarget: event.target.value } }))} />
-                <button type="button" className="secondary" onClick={() => saveMentor(mentor)} disabled={loading}>저장</button>
-              </div>
-              <button type="button" className="text-mini-button" onClick={() => setMentorStudentEditorId(mentor.id)}>담당학생 설정</button>
-            </div>
-          );
-        })}
+      {notice && <div role="status" className="form-notice mentoring-notice">{notice}</div>}
+      <div className={mentoringCss.config}>
+        <MentorRoster mentors={mentors} selected={effectiveMentorStudentEditorId} select={setMentorStudentEditorId}
+          assigned={assignmentsByMentor} responsible={mentorStudentIdsByMentor} edits={mentorEdits}
+          edit={setMentorEdits} save={saveMentor} change={changeRoster} loading={loading || policyBusy} />
+        <MentorTimes mentor={selectedMentorForStudentConfig} slots={settingsSlots} policy={policyDraft}
+          setPolicy={setPolicyDraft} busy={policyBusy || loading} save={saveMentoringPolicy} />
         {/* v41-179: 고정 안내문이던 운영 기준을 기수별로 저장되는 설정으로 바꿨습니다. */}
         <div className="mentoring-mentor-card mentoring-policy-card is-editable">
           <div className="mentoring-policy-head">
@@ -21993,6 +22043,13 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
           </label>
 
           <label className="mentoring-policy-field">
+            <span>학생당 주간 멘토링 횟수</span>
+            <select disabled={policyBusy} value={policyDraft.weeklyCount} onChange={e => setPolicyDraft(prev => ({ ...prev, weeklyCount: Number(e.target.value) }))}>
+              {policyDraft.baseDays.map((_, idx) => <option key={idx} value={idx + 1}>주 {idx + 1}회{idx === policyDraft.baseDays.length - 1 ? ' · 기본 요일마다' : ''}</option>)}
+            </select>
+            <i>하루 최대 1회 · 새로 구성할 템플릿에 적용</i>
+          </label>
+          <label className="mentoring-policy-field">
             <span>차시당 권장 인원</span>
             <div className="mentoring-policy-range">
               <input type="number" min="1" max="30" value={policyDraft.minCapacity}
@@ -22015,7 +22072,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
           </label>
 
           <div className="mentoring-policy-fixed">
-            <span>차시: 기본 시간표의 1~8차시 ({mentoringDefaultSlotOptions[0]?.startTime || '09:00'}~{mentoringDefaultSlotOptions.at(-1)?.endTime || '17:50'} 기준)</span>
+            <span>기본 시간표에서 차시를 가져옵니다. 동기화 후 요일별 시간을 확인하세요.</span>
             <span>요일 템플릿 → 날짜별 일정 자동 반영 · 당일 변경은 날짜별 화면에서</span>
           </div>
 
@@ -22037,7 +22094,7 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
           <div className="mentoring-responsibility-head">
             <div>
               <h3>멘토별 담당학생 설정</h3>
-              <p>관리자가 사전에 멘토별 13명 내외의 담당학생을 지정합니다. 이 설정은 멘토링 시간표의 학생 배정 영역에서 담당/비담당 색상 구분과 정렬 기준으로 사용됩니다.</p>
+              <p>자동 구성 시 담당 멘토를 우선 배정합니다. 담당 멘토가 불가능한 차시에는 다른 멘토가 배정될 수 있습니다.</p>
             </div>
             <div className="mentoring-responsibility-control">
               <select value={effectiveMentorStudentEditorId} onChange={(event) => setMentorStudentEditorId(event.target.value)}>
@@ -22072,11 +22129,11 @@ function MentoringBaseSettingsTab({ students = [], apiFetch, setMessage, default
       ) : (
         <div className="empty-student-list">
           <strong>멘토 정보가 없습니다.</strong>
-          <span>기본 시간표 기준 1~8차시 동기화를 먼저 실행하면 기본 멘토 2명이 생성됩니다.</span>
+          <span>멘토 명단에 이름과 담당 목표 인원을 입력하고 멘토 추가를 누르세요.</span>
         </div>
       )}
 
-      {notice ? <div className="form-notice mentoring-notice">{notice}</div> : null}
+
     </section>
   );
 }
@@ -22665,7 +22722,7 @@ function SettingsTab({
       ) : null}
 
       {settingsView === 'mentoring' ? (
-        <MentoringBaseSettingsTab
+        <MentoringBaseSettingsTab key={settingsCohortScopeId || 'current'}
           students={scopedStudents}
           cohortStudentIds={cohortStudentIds}
           cohortOptions={cohortOptions}
