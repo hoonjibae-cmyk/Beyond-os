@@ -6,7 +6,7 @@ import { getKstDateString } from '../../../lib/date';
 import { getDefaultScheduleSettings, getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
 import { resolveScheduleForDate } from '../../../lib/defaultSchedule';
 import { periodAt, mentorCanTeach } from '../../../lib/mentoringPlan';
-import { archiveMentor, changePlan, projectDate, projectTemplate, readPlanBook, readPlanRoster } from '../../../lib/mentoringPlanServer';
+import { archiveMentor, changePlan, projectDate, projectTemplate, readPlanBook, readPlanRoster, readStudentImages } from '../../../lib/mentoringPlanServer';
 import {
   MENTORING_POLICY_SETTING_KEY,
   getMentoringPolicyCohortKey,
@@ -2027,6 +2027,18 @@ export async function GET(request) {
   try {
     const supabase = getSupabaseAdmin();
     const { searchParams } = new URL(request.url);
+    if (searchParams.get('view') === 'studentImages') {
+      if (denied) return denied;
+      const id = getCohortIdFromRequest(request);
+      if (!id || id !== searchParams.get('cohortId')) {
+        return Response.json({ error: '기수 선택이 변경되었습니다. 다시 열어주세요.' }, { status: 409 });
+      }
+      const cohorts = await listCohortRows(supabase);
+      const images = await readStudentImages(supabase, cohorts.find(c => c.id === id), {
+        from: searchParams.get('from'), to: searchParams.get('to'), mode: searchParams.get('mode'),
+      }, cohorts);
+      return Response.json({ ok: true, images }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     // v41-178: 멘토링 요일/차시/담당학생은 기수마다 다릅니다.
     await adoptOrphanMentoringRows(supabase);
     const cohortId = await resolveMentoringCohortId(supabase, searchParams.get('cohortId') || getCohortIdFromRequest(request));

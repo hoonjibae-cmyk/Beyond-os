@@ -1,0 +1,82 @@
+.toolbar, .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.dialog {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  margin: auto;
+  width: min(1040px, 96vw);
+  max-width: 96vw;
+  max-height: 92vh;
+  max-height: 92dvh;
+  color: #182335;
+  background: #fff;
+  border: 0;
+  border-radius: 18px;
+  box-shadow: 0 18px 64px #14263d30;
+  overscroll-behavior: contain;
+  font: 15px/1.55 "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+}
+.dialog::backdrop { background: #111c3377; }
+.dialog > header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: 0; z-index: 2; padding: 16px 22px; background: white;
+  border-bottom: 1px solid #dee4eb;
+}
+.dialog h2 { margin: 0 0 3px; font-size: 20px; }
+.dialog p { margin: 0; color: #556274; font-size: 14px; word-break: keep-all; }
+.dialog .error { color: #ac1c18; }
+.dialog button, .dialog .save {
+  appearance: none; white-space: nowrap;
+  display: inline-flex; justify-content: center; align-items: center;
+  font-size: 14px; font-weight: 700; line-height: 1.4; text-decoration: none;
+  padding: 10px 15px; min-height: 42px; border-radius: 10px;
+  color: #253751; background: #fff; border: 1px solid #cdd6e1;
+}
+.dialog .save, .panel fieldset button { color: #fff; background: #245dcc; border-color: #245dcc; }
+.dialog button:disabled { opacity: .55; cursor: not-allowed; }
+.body { display: grid; grid-template-columns: 305px minmax(0, 1fr); }
+.panel { display: flex; flex-direction: column; gap: 18px; padding: 22px; min-width: 0; }
+.panel fieldset { padding: 0; min-width: 0; margin: 0; border: 0; display: grid; gap: 12px; }
+.panel label { display: grid; gap: 4px; font-weight: 700; font-size: 14px; min-width: 0; }
+.panel input, .panel select {
+  display: block; width: 100%; min-width: 0; margin: 0; color: inherit; font-size: 16px;
+  border: 1px solid #ccd6e3; border-radius: 9px; min-height: 42px; padding: 8px; background: #fff;
+}
+.bulk { border-top: 1px solid #dee4eb; padding-top: 18px; display: grid; gap: 10px; }
+.preview { background: #eff3f8; overflow: auto; max-height: calc(92dvh - 100px); min-height: 300px; min-width: 0; padding: 0 20px 20px; }
+.preview > p { text-align: center; margin-top: 68px; }
+.actions { padding: 14px 0; position: sticky; top: 0; background: #eff3f8; }
+.pages { display: grid; gap: 14px; }
+.pages img { width: 100%; height: auto; box-shadow: 0 2px 10px #18233512; }
+@media (max-width: 760px) {
+  .body { display: block; }
+  .dialog > header, .panel { padding: 12px; }
+  .dialog h2 { font-size: 17px; }
+  .dialog p { font-size: 13px; }
+  .panel { gap: 12px; }
+  .panel fieldset { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  .panel fieldset > :first-child, .panel fieldset p, .panel fieldset button, .panel fieldset label:only-of-type { grid-column: 1 / -1; }
+  .panel fieldset label:nth-last-child(2):nth-child(3) { grid-column: 1 / -1; }
+  .bulk { padding-top: 10px; gap: 6px; }
+  .preview { max-height: none; overflow: visible; padding: 0 10px 12px; }
+  .actions { position: static; padding: 10px 0; }
+}
+@media print {
+  body:has(> .dialog[open]) > :not(.dialog) { display: none !important; }
+  .dialog[open], .body, .preview, .pages {
+    position: static !important; display: block !important; overflow: visible !important;
+    background: white; width: 100%; height: auto; max-height: none; min-height: 0;
+    box-shadow: none; border: none; padding: 0; margin: 0;
+  }
+  .dialog::backdrop { background: none; }
+  .dialog > header, .dialog .panel, .dialog .actions { display: none !important; }
+  .pages img { display: block; object-fit: contain; width: 100%; max-height: 95vh; box-shadow: none; break-inside: avoid; }
+  .pages img + img { break-before: page; }
+}
