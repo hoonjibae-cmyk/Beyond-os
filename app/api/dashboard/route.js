@@ -5,6 +5,8 @@ import { getKstDateString } from '../../../lib/date';
 import { getBusinessDate } from '../../../lib/businessDateServer';
 import { getBusinessDayEndIso, getBusinessDayStartIso } from '../../../lib/businessDate';
 import { STATIC_SEATS } from '../../../lib/staticSeats';
+import { projectDate, planKey } from '../../../lib/mentoringPlanServer';
+import { periodAt } from '../../../lib/mentoringPlan';
 import { MENTORING_POLICY_SETTING_KEY, getMentoringPolicyCohortKey, normalizeMentoringPolicy, FALLBACK_MENTORING_POLICY } from '../../../lib/mentoringPolicy';
 import { buildMentorByStudent } from '../../../lib/mentorAssignments';
 
@@ -232,18 +234,21 @@ export async function GET(request) {
     let kioskImportEvents = [];
     let fieldFocusAcknowledgements = [];
     let todayMentoringAssignments = [];
+    let planBook = null;
     // v41-179: 좌석표 멘토링 안내 시작 시점 등에 쓰는 운영 기준.
     // 오늘이 속한 기수에 전용 설정이 있으면 그것을, 없으면 공통을 씁니다.
     let mentoringPolicy = normalizeMentoringPolicy(FALLBACK_MENTORING_POLICY);
     try {
       // v41-187: 위에서 이미 읽어 둔 기수를 그대로 씁니다.
       const keys = [MENTORING_POLICY_SETTING_KEY];
-      if (todayCohort) keys.push(getMentoringPolicyCohortKey(todayCohort.id));
+      if (todayCohort) keys.push(getMentoringPolicyCohortKey(todayCohort.id), planKey(todayCohort.id));
       const { data: policyRows } = await supabase
         .from('system_settings').select('setting_key, setting_value').in('setting_key', keys);
       const cohortRow = todayCohort
         ? (policyRows || []).find((row) => row.setting_key === getMentoringPolicyCohortKey(todayCohort.id))
         : null;
+      const saved = todayCohort && policyRows?.find(r => r.setting_key === planKey(todayCohort.id))?.setting_value;
+      if (saved?.periods && periodAt(saved.periods, today)) planBook = saved;
       const globalRow = (policyRows || []).find((row) => row.setting_key === MENTORING_POLICY_SETTING_KEY);
       mentoringPolicy = normalizeMentoringPolicy(cohortRow?.setting_value || globalRow?.setting_value || FALLBACK_MENTORING_POLICY);
     } catch {
@@ -256,10 +261,10 @@ export async function GET(request) {
     try {
       const { data: linkRows, error: linkError } = await supabase
         .from('mentoring_mentor_students')
-        .select('student_id, mentor_id, cohort_id, is_active, mentoring_mentors(id, mentor_name, sort_order)')
+        .select('student_id, mentor_id, cohort_id, is_active, mentoring_mentors(id, mentor_name, sort_order, is_active)')
         .eq('is_active', true);
       if (linkError) throw linkError;
-      mentorByStudent = buildMentorByStudent(linkRows || [], todayCohort?.id || null);
+      mentorByStudent = buildMentorByStudent((linkRows || []).filter(r => r.mentoring_mentors?.is_active !== false), todayCohort?.id || null);
     } catch {
       // 멘토 연결 표가 아직 없으면(v41-31-4 SQL 미실행) 담당 멘토 칸만 비웁니다.
     }
@@ -318,17 +323,18 @@ export async function GET(request) {
 
     try {
       let usedDateSpecificSchedule = false;
+      let planSlots = [];
 
       // v41-33: 날짜별로 수정된 멘토링 일정이 있으면 오늘 좌석배치도 파란색 표시도 날짜별 일정을 우선합니다.
       try {
         const { data: dateSlots, error: dateSlotsError } = await supabase
           .from('mentoring_date_slots')
           .select('*')
-          .eq('schedule_date', today)
-          .eq('is_active', true);
+          .eq('schedule_date', today);
 
         if (!dateSlotsError && (dateSlots || []).length) {
-          let effectiveDateSlots = dateSlots || [];
+          let effectiveDateSlots = dateSlots.filter(s => s.is_active !== false);
+          usedDateSpecificSchedule = true;
           const templateSlotIds = [...new Set(effectiveDateSlots.map((slot) => slot.template_slot_id).filter(Boolean).map(String))];
           if (templateSlotIds.length) {
             const { data: templateSlots, error: templateSlotsError } = await supabase
@@ -353,6 +359,7 @@ export async function GET(request) {
               });
             }
           }
+          planSlots = effectiveDateSlots;
           const dateSlotMap = Object.fromEntries(effectiveDateSlots.map((slot) => [String(slot.id), slot]));
           const { data: dateRows, error: dateRowsError } = await supabase
             .from('mentoring_date_assignments')
@@ -401,6 +408,7 @@ export async function GET(request) {
         const { data: todaySlots, error: todaySlotsError } = await slotQuery;
 
         if (!todaySlotsError && (todaySlots || []).length) {
+          planSlots = todaySlots;
           const slotMap = Object.fromEntries((todaySlots || []).map((slot) => [String(slot.id), slot]));
           const { data: mentoringRows, error: mentoringError } = await supabase
             .from('mentoring_assignments')
@@ -415,6 +423,11 @@ export async function GET(request) {
               .filter((item) => isAssignmentActiveOnDate(item, today));
           }
         }
+      }
+      if (planBook) {
+        const result = await projectDate(supabase, { cohortId: todayCohort.id, date: today, book: planBook,
+          slots: planSlots, assignments: todayMentoringAssignments, custom: usedDateSpecificSchedule });
+        todayMentoringAssignments = result.assignments;
       }
     } catch {
       todayMentoringAssignments = [];

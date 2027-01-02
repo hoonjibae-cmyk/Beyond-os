@@ -1,9 +1,12 @@
 import { getSupabaseAdmin } from '../../../lib/supabaseAdmin';
 import { selectInChunks } from '../../../lib/supabaseChunk';
-import { isAuthorized, unauthorizedResponse } from '../../../lib/auth';
+import { isAuthorized, unauthorizedResponse, requireTabPermission } from '../../../lib/auth';
 import { writeUserActionLog } from '../../../lib/actionLog';
 import { getKstDateString } from '../../../lib/date';
-import { getDefaultScheduleSettings } from '../../../lib/defaultScheduleServer';
+import { getDefaultScheduleSettings, getDefaultScheduleConfig } from '../../../lib/defaultScheduleServer';
+import { resolveScheduleForDate } from '../../../lib/defaultSchedule';
+import { periodAt, mentorCanTeach } from '../../../lib/mentoringPlan';
+import { archiveMentor, changePlan, projectDate, projectTemplate, readPlanBook, readPlanRoster } from '../../../lib/mentoringPlanServer';
 import {
   MENTORING_POLICY_SETTING_KEY,
   getMentoringPolicyCohortKey,
@@ -12,11 +15,6 @@ import {
 } from '../../../lib/mentoringPolicy';
 
 export const dynamic = 'force-dynamic';
-
-const DEFAULT_MENTORS = [
-  { mentor_code: 'mentor_a', mentor_name: '학습멘토 A', capacity_target: 13, sort_order: 1, is_active: true },
-  { mentor_code: 'mentor_b', mentor_name: '학습멘토 B', capacity_target: 13, sort_order: 2, is_active: true },
-];
 
 const DEFAULT_SLOT_WINDOWS = [
   ['1차시', '09:00', '09:50'],
@@ -55,11 +53,11 @@ async function listCohortRows(supabase) {
 //   { cohortId: null, noMatch:false } 기수 자체가 없음(기수 개념 미사용)
 // 예전에는 '어디에도 안 들어가는 날짜'를 진행 중 기수로 떠넘겨서,
 // 2기 기간 밖 토요일에 2기 차시 틀이 그려졌습니다.
-async function resolveDateCohortInfo(supabase, dateString) {
-  const cohorts = await listCohortRows(supabase);
+async function resolveDateCohortInfo(supabase, dateString, availableCohorts) {
+  const cohorts = availableCohorts || await listCohortRows(supabase);
   if (!cohorts.length) return { cohortId: null, noMatch: false, cohortName: '' };
   const date = String(dateString || getKstDateString()).slice(0, 10);
-  const hit = cohorts.find((row) => (
+  const hit = [...cohorts].reverse().find((row) => (
     String(row.start_date || '').slice(0, 10) <= date && date <= String(row.end_date || '').slice(0, 10)
   ));
   if (hit) return { cohortId: String(hit.id), noMatch: false, cohortName: hit.name || '' };
@@ -117,6 +115,14 @@ async function saveMentoringPolicy(supabase, body) {
   }
 
   const settingValue = normalizeMentoringPolicy(body.policy || body.mentoringPolicy || {});
+  if (Object.keys(settingValue.mentorSlots).length) {
+    const { data: available, error: slotError } = await withCohort(supabase.from('mentoring_slots').select('id'), cohortId);
+    if (slotError) throw slotError;
+    const allowed = new Set(available.map(s => String(s.id)));
+    if (Object.values(settingValue.mentorSlots).some(ids => ids.some(id => !allowed.has(id)))) {
+      throw Object.assign(new Error('다른 기수 또는 삭제된 차시가 있습니다. 설정을 다시 불러오세요.'), { status: 409 });
+    }
+  }
   const { error } = await supabase
     .from('system_settings')
     .upsert({ setting_key: settingKey, setting_value: settingValue, updated_at: new Date().toISOString() }, { onConflict: 'setting_key' });
@@ -263,9 +269,9 @@ function getNextDateForDay(dayOfWeek, today = getKstDateString()) {
 function normalizeRepeatDays(body = {}, fallbackDay) {
   const raw = Array.isArray(body.repeatDayOfWeeks || body.repeatDays || body.dayOfWeeks)
     ? (body.repeatDayOfWeeks || body.repeatDays || body.dayOfWeeks)
-    : [body.dayOfWeek || fallbackDay];
+    : [body.dayOfWeek ?? fallbackDay];
   const days = [...new Set(raw.map(Number).filter((day) => ALLOWED_MENTORING_DAYS.includes(day)))].sort((a, b) => a - b);
-  return days.length ? days : [Number(fallbackDay || 1)];
+  return days.length ? days : [Number(fallbackDay ?? 1)];
 }
 
 function normalizeStudentIds(body = {}) {
@@ -360,7 +366,7 @@ function timeToMinutes(value) {
 }
 
 function sanitizeSlot(body = {}) {
-  const day = Number(body.dayOfWeek || body.day_of_week || 1);
+  const day = Number(body.dayOfWeek ?? body.day_of_week ?? 1);
   const label = String(body.slotLabel || body.slot_label || '').trim() || '멘토링 차시';
   const start = String(body.startTime || body.start_time || '').slice(0, 5);
   const end = String(body.endTime || body.end_time || '').slice(0, 5);
@@ -413,7 +419,7 @@ function mapDateSlotForClient(slot = {}) {
   if (!slot) return slot;
   return {
     ...slot,
-    day_of_week: Number(slot.day_of_week || getKstDayOfWeek(slot.schedule_date)),
+    day_of_week: Number(slot.day_of_week ?? getKstDayOfWeek(slot.schedule_date)),
     is_date_slot: true,
   };
 }
@@ -432,7 +438,7 @@ async function syncAutoDateSlotsWithTemplate(supabase, dateSlots = [], templateS
     const template = templateMap.get(String(dateSlot.template_slot_id));
     if (!template || template.is_active === false) continue;
     const payload = {
-      day_of_week: Number(template.day_of_week || dateSlot.day_of_week),
+      day_of_week: Number(template.day_of_week ?? dateSlot.day_of_week),
       slot_label: template.slot_label,
       start_time: normalizeSlotClock(template.start_time),
       end_time: normalizeSlotClock(template.end_time),
@@ -459,7 +465,7 @@ async function getScheduleConflictsForPairs(supabase, pairs = []) {
   const safePairs = (pairs || []).filter((pair) => pair?.studentId && pair?.slot && pair?.date);
   if (!safePairs.length) return [];
 
-  const defaultSchedule = await getDefaultScheduleSettings(supabase);
+  const config = await getDefaultScheduleConfig(supabase);
   const studentIds = [...new Set(safePairs.map((pair) => String(pair.studentId)).filter(Boolean))];
   const dates = [...new Set(safePairs.map((pair) => normalizeDateString(pair.date)).filter(Boolean))];
 
@@ -500,6 +506,7 @@ async function getScheduleConflictsForPairs(supabase, pairs = []) {
   for (const pair of safePairs) {
     const studentId = String(pair.studentId);
     const date = normalizeDateString(pair.date);
+    const defaultSchedule = resolveScheduleForDate(config, date);
     const student = studentMap[studentId] || { id: studentId, name: pair.studentName || '학생' };
     const slot = pair.slot || {};
     const slotStart = timeToMinutes(slot.start_time);
@@ -524,8 +531,8 @@ async function getScheduleConflictsForPairs(supabase, pairs = []) {
       studentId,
       studentName: student.name || pair.studentName || '학생',
       date,
-      dayOfWeek: Number(slot.day_of_week || getKstDayOfWeek(date)),
-      dayLabel: dayLabel(Number(slot.day_of_week || getKstDayOfWeek(date))),
+      dayOfWeek: Number(slot.day_of_week ?? getKstDayOfWeek(date)),
+      dayLabel: dayLabel(Number(slot.day_of_week ?? getKstDayOfWeek(date))),
       slotId: pair.slotId || slot.id || null,
       dateSlotId: pair.dateSlotId || slot.id || null,
       slotLabel: slot.slot_label,
@@ -535,6 +542,10 @@ async function getScheduleConflictsForPairs(supabase, pairs = []) {
       isDefaultSchedule: Boolean(schedule.is_default_schedule),
       scope: pair.scope || 'weekly',
     };
+    if (schedule.planned_absent || !defaultSchedule.operating) {
+      conflicts.push({ ...base, reason: schedule.planned_absent ? '결석 예정' : '휴무일' });
+      continue;
+    }
     if (plannedIn === null || plannedOut === null || slotStart < plannedIn || slotEnd > plannedOut) {
       conflicts.push({ ...base, ...describeOutsideStay({ slotStart, slotEnd, plannedIn, plannedOut }) });
       continue;
@@ -709,6 +720,18 @@ async function materializeDateSchedule(supabase, scheduleDateInput = getKstDateS
 }
 
 async function loadDateSchedule(supabase, scheduleDateInput = getKstDateString(), options = {}) {
+  const base = await loadBaseDateSchedule(supabase, scheduleDateInput, options);
+  const result = await projectDate(supabase, {
+    date: scheduleDateInput, cohortId: options.cohortId, book: options.book, roster: options.roster,
+    weekly: options.weeklySlots?.length ? options.weeklySlots : null, mentors: options.mentors,
+    slots: base.dateSlots, assignments: base.dateAssignments, custom: base.dateOverrideActive,
+  });
+  const shown = new Set(result.assignments.filter(a => !a.auto_plan).map(a => a.student_id));
+  return { ...base, dateAssignments: result.assignments, planExceptions: result.exceptions,
+    dateAssignmentConflicts: base.dateAssignmentConflicts.filter(c => shown.has(c.studentId)) };
+}
+
+async function loadBaseDateSchedule(supabase, scheduleDateInput, options) {
   const scheduleDate = normalizeDateString(scheduleDateInput);
   const day = getKstDayOfWeek(scheduleDate);
   let warning = '';
@@ -801,14 +824,15 @@ async function loadDateSchedule(supabase, scheduleDateInput = getKstDateString()
   try {
     if (options.materialize) await materializeDateSchedule(supabase, scheduleDate, options.cohortId ?? null);
 
-    let { data: dateSlotsRaw, error: dateSlotsError } = await supabase
+    const { data: storedSlots, error: dateSlotsError } = await supabase
       .from('mentoring_date_slots')
       .select('*')
       .eq('schedule_date', scheduleDate)
-      .eq('is_active', true)
       .order('sort_order', { ascending: true })
       .order('start_time', { ascending: true });
     if (dateSlotsError) throw dateSlotsError;
+    const hadDateOverrides = !!storedSlots?.length;
+    let dateSlotsRaw = (storedSlots || []).filter(s => s.is_active !== false);
 
     const templateSlotIds = [...new Set((dateSlotsRaw || []).map((slot) => slot.template_slot_id).filter(Boolean).map(String))];
     if (templateSlotIds.length) {
@@ -833,9 +857,7 @@ async function loadDateSchedule(supabase, scheduleDateInput = getKstDateString()
 
     const dateSlots = (dateSlotsRaw || []).map(mapDateSlotForClient);
 
-    if (!dateSlots.length) {
-      return await buildVirtualDateSchedule('');
-    }
+    if (!dateSlots.length && !hadDateOverrides) return await buildVirtualDateSchedule('');
 
     const dateSlotIds = dateSlots.map((slot) => slot.id).filter(Boolean);
     let dateAssignments = [];
@@ -889,19 +911,7 @@ async function loadDateSchedule(supabase, scheduleDateInput = getKstDateString()
 }
 
 async function seedDefaults(supabase, cohortId = null) {
-  // v41-179: 어떤 요일에 몇 명 기준으로 기본 차시를 만들지는 운영 기준을 따릅니다.
   const { policy: mentoringPolicy } = await loadMentoringPolicy(supabase, cohortId);
-  const { data: mentors, error: mentorError } = await supabase
-    .from('mentoring_mentors')
-    .select('id, mentor_code');
-  if (mentorError) throw mentorError;
-  const existingMentorCodes = new Set((mentors || []).map((item) => item.mentor_code));
-  const missingMentors = DEFAULT_MENTORS.filter((item) => !existingMentorCodes.has(item.mentor_code));
-  if (missingMentors.length) {
-    const { error } = await supabase.from('mentoring_mentors').insert(missingMentors);
-    if (error) throw error;
-  }
-
   // v41-180.1: 차시 시간은 '그 기수의 그 요일' 시간표에서 뽑습니다.
   // 예전에는 날짜 없이 읽어 공통 평일 시간표만 쓰였고, 그래서 2기 토요일에도
   // 1기(공통) 평일 시간이 들어갔습니다.
@@ -994,7 +1004,7 @@ async function seedDefaults(supabase, cohortId = null) {
     if (error) throw error;
   }
   return {
-    insertedMentors: missingMentors.length,
+    insertedMentors: 0,
     insertedSlots: inserts.length,
     updatedSlots,
     slotSource: 'settings.default_schedule',
@@ -1037,12 +1047,12 @@ async function loadAll(supabase, options = {}) {
     .order('start_time', { ascending: true });
   if (slotsError) throw slotsError;
 
-  const { data: assignmentsRaw, error: assignmentsError } = await supabase
+  const slotIds = (slots || []).filter(s => s.is_active !== false).map(s => s.id);
+  const assignmentsRaw = await selectInChunks(slotIds, part => supabase
     .from('mentoring_assignments')
     .select('*, students(id, name, school, grade, default_seat_no, status), mentoring_mentors(*), mentoring_slots(*)')
-    .eq('is_active', true)
-    .order('created_at', { ascending: true });
-  if (assignmentsError) throw assignmentsError;
+    .eq('is_active', true).in('slot_id', part)
+    .order('created_at', { ascending: true }));
   // 비활성 학생의 배정은 표시/생성 대상에서 제외합니다.(비활성화 시 즉시 연결 해제와 동일한 취지)
   const slotIdSet = new Set((slots || []).map((slot) => String(slot.id)));
   const assignments = (assignmentsRaw || [])
@@ -1065,25 +1075,32 @@ async function loadAll(supabase, options = {}) {
     warning = `담당학생 설정 테이블을 아직 읽지 못했습니다. v41-31.4 SQL 실행 후 사용할 수 있습니다: ${error.message || error}`;
   }
 
+  const selectedDate = normalizeDateString(options.date || getKstDateString());
+  const [cohorts, book, roster] = await Promise.all([
+    listCohortRows(supabase), readPlanBook(supabase, cohortId), cohortId ? readPlanRoster(supabase, cohortId) : [],
+  ]);
+  const cohort = cohorts.find(c => c.id === cohortId);
+  const activePeriod = periodAt(book.periods, selectedDate);
+  const effectiveAssignments = projectTemplate(assignments, activePeriod, slots, mentors, roster);
   let assignmentConflicts = [];
   try {
-    assignmentConflicts = await getExistingWeeklyAssignmentConflicts(supabase, assignments || []);
+    assignmentConflicts = await getExistingWeeklyAssignmentConflicts(supabase, effectiveAssignments.filter(a => !a.auto_plan));
   } catch (error) {
     warning = [warning, `기존 멘토링 배정의 개인 시간표 충돌 확인 실패: ${error.message || error}`].filter(Boolean).join('\n');
   }
 
-  const selectedDate = normalizeDateString(options.date || getKstDateString());
   let dateSchedule = { dateSlots: [], dateAssignments: [], dateAssignmentConflicts: [], dateWarning: '', dateScheduleDate: selectedDate };
   try {
     // v41-181: 날짜별 화면은 화면에서 고른 기수가 아니라 '그 날짜가 속한 기수'를 따릅니다.
     // 헤더에서 2기를 보고 있어도 1기 기간의 날짜를 열면 1기 틀이 나와야 합니다.
-    const dateCohort = await resolveDateCohortInfo(supabase, selectedDate);
+    const dateCohort = await resolveDateCohortInfo(supabase, selectedDate, cohorts);
     const sameCohort = String(dateCohort.cohortId || '') === String(cohortId || '');
     dateSchedule = await loadDateSchedule(supabase, selectedDate, {
       cohortId: dateCohort.cohortId,
       noCohortForDate: dateCohort.noMatch,
       materialize: options.materializeDate === true,
       // 다른 기수의 날짜라면 이 화면에서 읽어 둔 요일 템플릿을 그대로 쓰면 안 됩니다.
+      book: sameCohort ? book : undefined, roster: sameCohort ? roster : undefined, mentors,
       weeklySlots: sameCohort ? (slots || []) : [],
       weeklyAssignments: sameCohort ? (assignments || []) : [],
     });
@@ -1095,7 +1112,13 @@ async function loadAll(supabase, options = {}) {
   return {
     mentors: mentors || [],
     slots: slots || [],
-    assignments: assignments || [],
+    assignments: effectiveAssignments,
+    planInfo: {
+      cohort, version: book.version, students: roster.map(({ id, name, school, grade }) => ({ id, name, school, grade })),
+      periods: book.periods.map(({ from, to }) => ({ from, to })),
+      active: activePeriod ? { from: activePeriod.from, to: activePeriod.to, studentIds: activePeriod.studentIds,
+        weeklyCount: activePeriod.weeklyCount, missing: activePeriod.missing || [] } : null,
+    },
     mentorStudentLinks,
     assignmentConflicts,
     // v41-179: 운영 기준(기본 요일·차시당 인원 등)과 이 기수 전용 설정 여부
@@ -1108,12 +1131,17 @@ async function loadAll(supabase, options = {}) {
 
 async function saveMentor(supabase, body) {
   const id = body.id || body.mentorId;
+  const name = String(body.mentorName || body.mentor_name || '').trim();
+  const capacity = Number(body.capacityTarget ?? body.capacity_target ?? 13);
+  if (!name || name.length > 60 || !Number.isInteger(capacity) || capacity < 1 || capacity > 40) {
+    throw Object.assign(new Error('멘토명과 담당 목표 인원(1~40명)을 확인하세요.'), { status: 400 });
+  }
   const payload = {
-    mentor_code: String(body.mentorCode || body.mentor_code || `mentor-${Date.now()}`).trim(),
-    mentor_name: String(body.mentorName || body.mentor_name || '').trim() || '학습멘토',
-    capacity_target: Math.max(1, Number(body.capacityTarget || body.capacity_target || 13)),
+    ...(!id ? { mentor_code: 'mentor-' + crypto.randomUUID() } : {}),
+    mentor_name: name,
+    capacity_target: capacity,
     sort_order: Number(body.sortOrder || body.sort_order || 99),
-    is_active: body.isActive === false || body.is_active === false ? false : true,
+    ...(!id ? { is_active: true } : {}),
   };
   const query = id
     ? supabase.from('mentoring_mentors').update(payload).eq('id', id).select().single()
@@ -1138,7 +1166,7 @@ async function saveMentorStudents(supabase, body) {
   const { data: mentor, error: mentorError } = await supabase
     .from('mentoring_mentors')
     .select('id, mentor_name, capacity_target')
-    .eq('id', mentorId)
+    .eq('is_active', true).eq('id', mentorId)
     .maybeSingle();
   if (mentorError) throw mentorError;
   if (!mentor) {
@@ -1147,6 +1175,12 @@ async function saveMentorStudents(supabase, body) {
     throw error;
   }
 
+  if (cohortId && studentIds.length) {
+    const roster = new Set((await readPlanRoster(supabase, cohortId)).map(s => s.id));
+    if (studentIds.some(id => !roster.has(id))) {
+      throw Object.assign(new Error('현재 기수의 활성 학생만 담당 학생으로 저장할 수 있습니다.'), { status: 400 });
+    }
+  }
   // 저장 대상 멘토의 기존 담당 연결을 비활성화합니다.
   // 이후 선택된 학생만 다시 활성화하므로, 설정 화면의 선택 상태가 최종 기준이 됩니다.
   const { error: deactivateMentorError } = await withCohort(supabase
@@ -1379,7 +1413,6 @@ async function resolveTargetSlots(supabase, sourceSlotId, repeatDays = []) {
 
 async function validateAssignmentScheduleConflicts(supabase, { studentIds = [], targetSlots = [] } = {}) {
   if (!studentIds.length || !targetSlots.length) return [];
-  const defaultSchedule = await getDefaultScheduleSettings(supabase);
   const today = getKstDateString();
 
   // v41-191: 개인 시간표와 맞춰 볼 '표본 날짜'는 그 차시가 속한 기수 안에서 고릅니다.
@@ -1398,96 +1431,8 @@ async function validateAssignmentScheduleConflicts(supabase, { studentIds = [], 
       ? findRepresentativeDateForDay(slot.day_of_week, range)
       : getNextDateForDay(slot.day_of_week, today);
   }
-  const dates = Object.values(dateByDay);
-
-  const { data: students, error: studentsError } = await supabase
-    .from('students')
-    .select('id, name, school, grade, status')
-    .in('id', studentIds);
-  if (studentsError) throw studentsError;
-  const studentMap = Object.fromEntries((students || []).map((student) => [String(student.id), student]));
-
-  const { data: schedules, error: schedulesError } = await supabase
-    .from('student_daily_schedules')
-    .select('*, students(id, name, school, grade)')
-    .in('student_id', studentIds)
-    .in('schedule_date', dates);
-  if (schedulesError) throw schedulesError;
-  const scheduleMap = new Map();
-  for (const schedule of schedules || []) scheduleMap.set(`${schedule.student_id}-${schedule.schedule_date}`, schedule);
-
-  const scheduleIds = (schedules || []).map((schedule) => schedule.id).filter(Boolean);
-  let breaks = [];
-  if (scheduleIds.length) {
-    // v41-211: 학생 수 × 날짜 수만큼 나오므로 나눠서 조회합니다.
-    breaks = await selectInChunks(scheduleIds, (part) => supabase
-      .from('student_schedule_breaks')
-      .select('*')
-      .in('schedule_id', part)
-      .order('leave_start', { ascending: true }));
-  }
-  const breaksBySchedule = {};
-  for (const item of breaks) {
-    if (!item.schedule_id) continue;
-    if (!breaksBySchedule[item.schedule_id]) breaksBySchedule[item.schedule_id] = [];
-    breaksBySchedule[item.schedule_id].push(item);
-  }
-
-  const conflicts = [];
-  for (const slot of targetSlots) {
-    const day = Number(slot.day_of_week);
-    const date = dateByDay[day];
-    const slotStart = timeToMinutes(slot.start_time);
-    const slotEnd = timeToMinutes(slot.end_time);
-    if (slotStart === null || slotEnd === null) continue;
-
-    for (const studentId of studentIds) {
-      const student = studentMap[String(studentId)] || { id: studentId, name: '학생' };
-      const schedule = scheduleMap.get(`${studentId}-${date}`) || {
-        id: `default-${date}-${studentId}`,
-        student_id: studentId,
-        schedule_date: date,
-        planned_check_in: defaultSchedule.plannedCheckIn,
-        planned_check_out: defaultSchedule.plannedCheckOut,
-        schedule_note: '기본 시간표 자동 적용',
-        is_default_schedule: true,
-      };
-      const plannedIn = timeToMinutes(schedule.planned_check_in || defaultSchedule.plannedCheckIn);
-      const plannedOut = timeToMinutes(schedule.planned_check_out || defaultSchedule.plannedCheckOut);
-      const plannedRange = `${String(schedule.planned_check_in || defaultSchedule.plannedCheckIn).slice(0, 5)}~${String(schedule.planned_check_out || defaultSchedule.plannedCheckOut).slice(0, 5)}`;
-      const slotTime = `${String(slot.start_time || '').slice(0, 5)}~${String(slot.end_time || '').slice(0, 5)}`;
-      const base = {
-        studentId,
-        studentName: student.name || '학생',
-        date,
-        dayOfWeek: day,
-        dayLabel: dayLabel(day),
-        slotId: slot.id,
-        slotLabel: slot.slot_label,
-        slotTime,
-        plannedRange,
-        scheduleNote: schedule.schedule_note || null,
-        isDefaultSchedule: Boolean(schedule.is_default_schedule),
-      };
-      if (plannedIn === null || plannedOut === null || slotStart < plannedIn || slotEnd > plannedOut) {
-        conflicts.push({ ...base, ...describeOutsideStay({ slotStart, slotEnd, plannedIn, plannedOut }) });
-        continue;
-      }
-      const scheduleBreaks = schedule.is_default_schedule ? [] : (breaksBySchedule[schedule.id] || []);
-      const overlapBreak = scheduleBreaks.find((item) => {
-        const leave = timeToMinutes(item.leave_start);
-        const ret = timeToMinutes(item.return_time);
-        return leave !== null && ret !== null && overlaps(slotStart, slotEnd, leave, ret);
-      });
-      if (overlapBreak) {
-        conflicts.push({
-          ...base,
-          reason: `이 차시가 외출 예정 ${String(overlapBreak.leave_start || '').slice(0, 5)}~${String(overlapBreak.return_time || '').slice(0, 5)}${overlapBreak.reason_detail ? ` (${overlapBreak.reason_detail})` : ''} 과 겹칩니다. 그 시간에는 학생이 학습실 밖에 있습니다.`,
-        });
-      }
-    }
-  }
-  return conflicts;
+  return getScheduleConflictsForPairs(supabase, targetSlots.flatMap(slot =>
+    studentIds.map(studentId => ({ studentId, slot, slotId: slot.id, date: dateByDay[slot.day_of_week], scope: 'weekly' }))));
 }
 
 
@@ -1565,8 +1510,8 @@ function buildProposedPersonalScheduleConflicts({ assignmentRows = [], slotById 
       studentId: assignment.student_id || student?.id || null,
       studentName: assignment.students?.name || student?.name || '학생',
       date: scheduleDate,
-      dayOfWeek: Number(slot.day_of_week || getKstDayOfWeek(scheduleDate)),
-      dayLabel: dayLabel(Number(slot.day_of_week || getKstDayOfWeek(scheduleDate))),
+      dayOfWeek: Number(slot.day_of_week ?? getKstDayOfWeek(scheduleDate)),
+      dayLabel: dayLabel(Number(slot.day_of_week ?? getKstDayOfWeek(scheduleDate))),
       slotId,
       dateSlotId: slotId,
       slotLabel: slot.slot_label || '멘토링 차시',
@@ -1680,6 +1625,8 @@ async function moveDateAssignment(supabase, body) {
     throw error;
   }
 
+  const info = await resolveDateCohortInfo(supabase, scheduleDate);
+  await checkMentorAvailability(supabase, body.mentorId || body.mentor_id || assignment.mentor_id, info.cohortId, [targetSlot]);
   if (String(assignment.date_slot_id) === String(targetDateSlotId)) {
     return { moved: false, assignmentId: assignment.id, scheduleDate, targetDateSlotId };
   }
@@ -1739,6 +1686,8 @@ async function assignDateStudents(supabase, body) {
   }
   const { data: dateSlot, error: dateSlotError } = await supabase.from('mentoring_date_slots').select('*').eq('id', dateSlotId).single();
   if (dateSlotError) throw dateSlotError;
+  const info = await resolveDateCohortInfo(supabase, dateSlot.schedule_date);
+  await checkMentorAvailability(supabase, mentorId, info.cohortId, [dateSlot]);
   const scheduleDate = normalizeDateString(body.scheduleDate || body.schedule_date || dateSlot.schedule_date);
 
   if (!body.forceScheduleConflict) {
@@ -1888,11 +1837,27 @@ async function deleteDateSlot(supabase, body) {
 
 async function resetDateSchedule(supabase, body) {
   const scheduleDate = normalizeDateString(body.scheduleDate || body.schedule_date || body.date);
+  const { cohortId } = await resolveDateCohortInfo(supabase, scheduleDate);
+  const book = await readPlanBook(supabase, cohortId);
+  if (periodAt(book.periods, scheduleDate)?.changes?.[scheduleDate]) {
+    await changePlan(supabase, (await listCohortRows(supabase)).find(c => c.id === cohortId), {
+      action: 'resetPlanDay', cohortId, scheduleDate, planVersion: book.version,
+    });
+  }
   const { error: deleteAssignmentsError } = await supabase.from('mentoring_date_assignments').delete().eq('schedule_date', scheduleDate);
   if (deleteAssignmentsError) throw deleteAssignmentsError;
   const { error: deleteSlotsError } = await supabase.from('mentoring_date_slots').delete().eq('schedule_date', scheduleDate);
   if (deleteSlotsError) throw deleteSlotsError;
   return materializeDateSchedule(supabase, scheduleDate);
+}
+
+async function checkMentorAvailability(supabase, id, cohortId, slots) {
+  const { data, error } = await supabase.from('mentoring_mentors').select('id').eq('is_active', true).eq('id', id).maybeSingle();
+  if (error) throw error;
+  const { policy } = await loadMentoringPolicy(supabase, cohortId);
+  if (!data || slots.some(s => !mentorCanTeach(policy, id, s))) {
+    throw Object.assign(new Error('선택한 멘토의 가능 요일·차시를 확인하세요.'), { status: 409 });
+  }
 }
 
 async function assignStudents(supabase, body) {
@@ -1910,6 +1875,11 @@ async function assignStudents(supabase, body) {
   const repeatDays = normalizeRepeatDays(body, sourceSlot.day_of_week);
   const targetSlots = await resolveTargetSlots(supabase, slotId, repeatDays);
 
+  await checkMentorAvailability(supabase, mentorId, sourceSlot.cohort_id, targetSlots);
+  const { periods } = await readPlanBook(supabase, sourceSlot.cohort_id);
+  if (periods.some(p => p.from <= body.scheduleDate && body.scheduleDate <= p.to && studentIds.some(id => p.studentIds.includes(id)))) {
+    throw Object.assign(new Error('자동 배정 기간에는 날짜별 일정에서 조정하거나 자동 배정을 다시 구성하세요.'), { status: 409 });
+  }
   if (!body.forceScheduleConflict) {
     const conflicts = await validateAssignmentScheduleConflicts(supabase, { studentIds, targetSlots });
     if (conflicts.length) {
@@ -1945,11 +1915,13 @@ async function assignStudents(supabase, body) {
     // 정원 계산 시 비활성 학생의 기존 배정은 제외합니다.(비활성화 이전에 남은 배정이 정원을 부풀리지 않도록)
     const { data: slotRows, error: countError } = await supabase
       .from('mentoring_assignments')
-      .select('id, students(status)')
+      .select('id, student_id, students(status)')
       .eq('slot_id', slot.id)
       .eq('is_active', true);
     if (countError) throw countError;
-    slotCounts[slot.id] = (slotRows || []).filter((row) => row.students?.status !== 'inactive').length;
+    const active = (slotRows || []).filter(row => row.students?.status !== 'inactive');
+    slotCounts[slot.id] = Math.max(active.length, ...periods.map(p =>
+      active.filter(a => !p.studentIds.includes(a.student_id)).length + p.entries.filter(e => e.slotId === slot.id).length));
   }
 
   for (const slot of targetSlots) {
@@ -2050,6 +2022,8 @@ async function deleteSlot(supabase, body) {
 
 export async function GET(request) {
   if (!isAuthorized(request)) return unauthorizedResponse();
+  const denied = requireTabPermission(request, 'mentoring');
+  if (denied && requireTabPermission(request, 'settings')) return denied;
   try {
     const supabase = getSupabaseAdmin();
     const { searchParams } = new URL(request.url);
@@ -2074,7 +2048,26 @@ export async function POST(request) {
     const supabase = getSupabaseAdmin();
     let result = null;
     const requestCohortId = body.cohortId || getCohortIdFromRequest(request);
-    if (action === 'seedDefaults') result = await seedDefaults(supabase, await resolveMentoringCohortId(supabase, requestCohortId));
+
+    const planActions = ['reviewPlan', 'previewPlan', 'confirmPlan', 'releasePlan', 'removePlanEntry', 'movePlanEntry', 'skipPlanEntry', 'resetPlanDay'];
+    const settingsActions = ['saveMentor', 'archiveMentor', 'restoreMentor', 'saveMentorStudents', 'saveMentoringPolicy', 'resetMentoringPolicy'];
+    if (action !== 'validatePersonalScheduleConflicts') {
+      const denied = requireTabPermission(request, settingsActions.includes(action) ? 'settings' : 'mentoring');
+      if (denied && (!['seedDefaults', 'copyCohortSlots'].includes(action) || requireTabPermission(request, 'settings'))) return denied;
+      const header = getCohortIdFromRequest(request);
+      if (header && header !== requestCohortId) return Response.json({ error: '기수 선택이 변경되었습니다.' }, { status: 409 });
+      if (settingsActions.includes(action) && requestCohortId && !(await listCohortRows(supabase)).some(c => c.id === requestCohortId)) {
+        return Response.json({ error: '선택한 기수를 찾을 수 없습니다.' }, { status: 400 });
+      }
+    }
+    if (planActions.includes(action)) {
+      const cohort = (await listCohortRows(supabase)).find(c => c.id === requestCohortId);
+      result = await changePlan(supabase, cohort, { ...body, cohortId: requestCohortId });
+      if (action === 'previewPlan') return Response.json({ ok: true, preview: result });
+      if (action === 'reviewPlan') return Response.json({ ok: true, review: result });
+    }
+    else if (action === 'archiveMentor' || action === 'restoreMentor') result = await archiveMentor(supabase, body, getKstDateString());
+    else if (action === 'seedDefaults') result = await seedDefaults(supabase, await resolveMentoringCohortId(supabase, requestCohortId));
     else if (action === 'saveMentor') result = await saveMentor(supabase, body);
     else if (action === 'saveMentorStudents') result = await saveMentorStudents(supabase, { ...body, cohortId: requestCohortId });
     else if (action === 'saveSlot') result = await saveSlot(supabase, { ...body, cohortId: requestCohortId });
@@ -2088,7 +2081,10 @@ export async function POST(request) {
     else if (action === 'assignDateStudents') result = await assignDateStudents(supabase, body);
     else if (action === 'validateAssignments') result = await validateAssignments(supabase, body);
     else if (action === 'validateDateAssignments') result = await validateDateAssignments(supabase, body);
-    else if (action === 'validatePersonalScheduleConflicts') result = await validatePersonalScheduleConflicts(supabase, body);
+    else if (action === 'validatePersonalScheduleConflicts') {
+      result = await validatePersonalScheduleConflicts(supabase, body);
+      return Response.json({ ok: true, result });
+    }
     else if (action === 'moveDateAssignment') result = await moveDateAssignment(supabase, body);
     else if (action === 'deleteAssignment') result = await deleteAssignment(supabase, body);
     else if (action === 'deleteDateAssignment') result = await deleteDateAssignment(supabase, body);
@@ -2103,7 +2099,7 @@ export async function POST(request) {
       targetType: 'mentoring_schedule',
       targetId: result?.id || null,
       targetName: result?.mentor_name || result?.mentorName || result?.slot_label || body.studentName || body.studentId || action,
-      payload: { action, ...body, result },
+      payload: planActions.includes(action) ? { action, cohortId: requestCohortId, result } : { action, ...body, result },
     });
 
     const data = await loadAll(supabase, {
