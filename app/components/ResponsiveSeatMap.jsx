@@ -5,7 +5,6 @@ import { calculateSeatMapFit, getDashboardSeatMapHeight, MIN_SEAT_MAP_SCALE, MAX
 import './ResponsiveSeatMap.css';
 
 // Reserve a readable tools column only when it fits beside the capped map.
-// ResizeObserver avoids size containment, which would trap the mobile fixed patrol sheet.
 export function SeatMapWorkspace({ width, view, children }) {
   const workspaceRef = useRef(null);
   const [hasSideRoom, setHasSideRoom] = useState(false);
@@ -47,7 +46,10 @@ export default function ResponsiveSeatMap({ width, height, className = 'seat-map
       const screenHeight = window.visualViewport?.height || window.innerHeight;
       const modal = viewport.closest('.student-editor-modal');
       let availableHeight;
-      if (mode === 'picker' && modal) {
+      if (mode === 'patrol') {
+        // The dialog grid already reserves space for every control, including Save.
+        availableHeight = viewport.clientHeight;
+      } else if (mode === 'picker' && modal) {
         const modalHeight = Math.min(modal.clientHeight, screenHeight - 32);
         const header = modal.querySelector('.popup-head')?.offsetHeight || 0;
         const actions = modal.querySelector('.student-editor-actions')?.offsetHeight || 0;
@@ -62,18 +64,14 @@ export default function ResponsiveSeatMap({ width, height, className = 'seat-map
         const layoutTop = viewport.getBoundingClientRect().top + window.scrollY;
         const workspace = viewport.closest('.dashboard-workspace');
         const header = viewport.closest('.main')?.querySelector(':scope > .header');
-        const consolePanel = document.querySelector('.patrol-shell.is-patrol .quick-patrol-console');
-        const bottom = consolePanel && window.getComputedStyle(consolePanel).position === 'fixed'
-          ? Math.min(screenHeight, consolePanel.getBoundingClientRect().top)
-          : screenHeight;
         availableHeight = workspace && header
           ? getDashboardSeatMapHeight({
-            availableBottom: bottom,
+            availableBottom: screenHeight,
             headerBottom: header.getBoundingClientRect().bottom + window.scrollY,
             workspaceTop: workspace.getBoundingClientRect().top + window.scrollY,
             mapTop: layoutTop,
           })
-          : bottom - layoutTop - 20;
+          : screenHeight - layoutTop - 20;
       }
       const next = calculateSeatMapFit({ width, height, availableWidth: viewport.clientWidth, availableHeight: Math.max(160, availableHeight) });
       setFit(previous => previous.scale === next.scale && previous.scaledWidth === next.scaledWidth && previous.scaledHeight === next.scaledHeight && previous.viewportHeight === next.viewportHeight ? previous : next);
