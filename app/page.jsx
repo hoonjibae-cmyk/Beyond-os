@@ -3,6 +3,8 @@
 import MessageHistory from './components/MessageHistory';
 import { MentoringPlan, MentorRoster, MentorTimes, PlanChanges } from './components/MentoringPlan';
 import mentoringCss from './components/MentoringPlan.module.css';
+import MentoringImages from './components/MentoringImages';
+import imageCss from './components/MentoringImages.module.css';
 import { mentorCanTeach } from '../lib/mentoringPlan';
 import RankingCohortPolicy from './components/RankingCohortPolicy';
 import { splitStudentSurvey } from '../lib/surveyGrades';
@@ -10448,7 +10450,12 @@ function MentoringTab({ students = [], apiFetch, setMessage, currentUser, defaul
           <h2>멘토링 시간표</h2>
           <p>요일별 템플릿을 기준으로 날짜별 일정을 자동 반영하고, 필요한 날짜만 차시와 배정을 조정합니다. 기본 세팅과 멘토별 담당학생은 설정 탭에서 관리합니다.</p>
         </div>
-        <button type="button" className="secondary" onClick={() => onOpenMentoringSettings?.()}>멘토링 설정</button>
+        <div className={imageCss.toolbar}>
+          {planInfo?.cohort && (!cohortScopeId || planInfo.cohort.id === cohortScopeId) && (
+            <MentoringImages key={planInfo.cohort.id} info={planInfo} date={selectedDate} apiFetch={apiFetch} pending={loading} />
+          )}
+          <button type="button" className="secondary" onClick={() => onOpenMentoringSettings?.()}>멘토링 설정</button>
+        </div>
       </div>
 
       {planInfo?.cohort && (!cohortScopeId || planInfo.cohort.id === cohortScopeId) && (
